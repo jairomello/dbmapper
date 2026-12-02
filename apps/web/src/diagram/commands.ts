@@ -201,7 +201,6 @@ export function relationshipConflict(
   target: string,
   fkColumnName: string,
 ): string | null {
-  if (source === target) return 'Escolha tabelas diferentes para o relacionamento.'
   const sourceTable = findTable(database, source)
   const targetTable = findTable(database, target)
   if (!sourceTable) return 'Tabela de origem não encontrada.'
@@ -215,6 +214,7 @@ export function relationshipConflict(
 
   const existing = sourceTable.columns.find((column) => column.name === name)
   if (!existing) return null
+  if (source === target) return `A coluna ${name} já existe em ${source}.`
   if (existing.primary_key) {
     return `A coluna ${name} já existe em ${source} como chave primária.`
   }

@@ -35,10 +35,17 @@ deletable.
 ### Requirement: Table assignment to zones
 
 Zones are views: a table MUST be allowed to belong to any number of zones at the
-same time. Newly created or imported tables MUST land in `Principal`. Adding a
-table to a zone MUST NOT remove it from other zones, and MUST NOT change the
-model. A table MAY belong to no zone: it then remains in the model and in the
-semantic tree but is rendered on no zone tab.
+same time. Newly created or imported tables MUST land in `Principal`, except a
+table created directly from the diagram toolbar, which MUST be added to the
+currently active zone without switching zones. Adding a table to a zone MUST
+NOT remove it from other zones, and MUST NOT change the model. A table MAY
+belong to no zone: it then remains in the model and in the semantic tree but is
+rendered on no zone tab.
+
+#### Scenario: Canvas-created table uses active zone
+
+- **WHEN** a table is created from the toolbar while `Offboarding` is active
+- **THEN** the table belongs to `Offboarding` and `Offboarding` remains active
 
 #### Scenario: Moving a table between zones
 
@@ -46,9 +53,9 @@ semantic tree but is rendered on no zone tab.
 - **THEN** `cidade` appears on both the `Principal` and the `Geografia` tabs
 - **AND** each tab keeps its own position and size for the card
 
-#### Scenario: New tables land in the default zone
+#### Scenario: New tables land in the default zone outside the toolbar flow
 
-- **WHEN** a table is created or a model is imported
+- **WHEN** a table is created or a model is imported outside the canvas toolbar flow
 - **THEN** it belongs to `Principal`
 
 #### Scenario: A table can stay outside every zone
@@ -144,15 +151,15 @@ arranging tables in one zone MUST NOT alter another zone's layout.
 
 ### Requirement: Cross-zone keys are derived
 
-Relationships whose other endpoint is outside the active zone MUST be listed in
-the card's "Chaves entre modelos" strip; relationships with both endpoints
-inside the active zone MUST appear in "Chaves estrangeiras". The split MUST be
-derived from zone membership at render time — no extra stored data.
+Relationships MUST be derived from model and zone membership, including
+relationships whose other endpoint is outside the active zone. The diagram MUST
+present them together under the card's “Chaves estrangeiras” section; it MUST
+NOT label them “Chaves entre modelos”.
 
 #### Scenario: Cross-zone relationship shows in the right strip
 
 - **WHEN** a relationship connects a table in `Principal` to a table that is not in `Principal`
-- **THEN** it appears under "Chaves entre modelos" on both cards
+- **THEN** it appears under “Chaves estrangeiras” on both cards
 
 #### Scenario: Internal relationship stays internal
 

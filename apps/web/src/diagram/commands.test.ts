@@ -150,6 +150,23 @@ describe('canvas commands', () => {
     }
   })
 
+  test('auto-relacionamento cria FK e relação na mesma tabela e rejeita nome existente', () => {
+    const database = sampleDatabase()
+    const command = createRelationshipCommand(database, {
+      source: 'cliente',
+      target: 'cliente',
+      fkColumnName: 'gestor_id',
+    })
+    const created = applyCommand(database, command)
+    const cliente = tableByName(created, 'cliente')
+    expect(cliente.columns.find((column) => column.name === 'gestor_id')?.foreign_key).toBe(true)
+    expect(cliente.relationships.parents).toContainEqual(
+      expect.objectContaining({ table: 'cliente', local_columns: ['gestor_id'], referenced_columns: ['id'] }),
+    )
+    expect(relationshipConflict(database, 'cliente', 'cliente', 'id')).toContain('já existe')
+    expect(applyReverseCommand(created, command).tables[0].columns.map((column) => column.name)).toEqual(['id'])
+  })
+
   test('excluir relacionamento remove a FK e o inverso a restaura', () => {
     const database = sampleDatabase()
     const relationship = tableByName(database, 'pedido').relationships.parents[0]

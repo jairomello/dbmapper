@@ -185,9 +185,15 @@ export interface DiagramZone {
   members: string[]
 }
 
+export interface DiagramEdgeBend {
+  axis: 'x' | 'y'
+  coordinate: number
+}
+
 export interface DiagramZoneLayout {
   zoneName: string
   positions: Record<string, DiagramPosition>
+  edgeBends?: Record<string, DiagramEdgeBend>
   viewport: DiagramPosition
   zoom: number
   updatedAt: string | null
@@ -211,6 +217,7 @@ export interface DiagramZoneInput {
 export interface DiagramZoneLayoutInput {
   zoneName: string
   positions?: Record<string, DiagramPosition>
+  edgeBends?: Record<string, DiagramEdgeBend>
   viewport?: DiagramPosition
   zoom?: number
 }

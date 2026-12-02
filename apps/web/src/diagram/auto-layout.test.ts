@@ -111,8 +111,8 @@ describe('layoutGrid', () => {
 
     expect(reversed).toEqual(forward)
     expect(Object.keys(forward)).toHaveLength(tables.length)
-    expect(forward['conta_a']).not.toEqual(forward['conta_á'])
-    expect(forward['acao']).not.toEqual(forward['ação'])
+    expect(forward.conta_a).not.toEqual(forward.conta_á)
+    expect(forward.acao).not.toEqual(forward.ação)
   })
 
   test('nomes duplicados não alteram o resultado', () => {

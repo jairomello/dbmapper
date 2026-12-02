@@ -1,6 +1,7 @@
-import { BaseEdge, EdgeLabelRenderer, type EdgeProps, getSmoothStepPath } from '@xyflow/react'
-import type { CSSProperties } from 'react'
+import { BaseEdge, EdgeLabelRenderer, Position, type EdgeProps } from '@xyflow/react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import { manyFoot, oneTick, outward } from './crowfoot'
+import { orthogonalEdgeGeometry, selfRelationshipGeometry } from './connectionGeometry'
 import type { DiagramEdge } from './layout'
 
 export function prefersReducedMotion(): boolean {
@@ -20,34 +21,71 @@ export function CrowFootEdge({
   interactionWidth,
   data,
 }: EdgeProps<DiagramEdge>) {
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-    borderRadius: 8,
-    offset: 24,
-  })
+  const axis = sourcePosition === Position.Left || sourcePosition === Position.Right ? 'x' : 'y'
+  const draggingPointerId = useRef<number | null>(null)
+  const bendChangeRef = useRef(data?.onBendChange)
+  bendChangeRef.current = data?.onBendChange
 
-  const relationship = data?.relationship
-  const onDelete = data?.onDelete
-  const table = data?.table
+  useEffect(() => {
+    function onPointerMove(event: PointerEvent) {
+      if (draggingPointerId.current !== event.pointerId) return
+      bendChangeRef.current?.(id, axis, event.clientX, event.clientY)
+    }
+
+    function stopDragging(event: PointerEvent) {
+      if (draggingPointerId.current === event.pointerId) draggingPointerId.current = null
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', stopDragging)
+    window.addEventListener('pointercancel', stopDragging)
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', stopDragging)
+      window.removeEventListener('pointercancel', stopDragging)
+    }
+  }, [axis, id])
+  const bend = data?.edgeBend
+  const geometry = data?.selfLoop
+    ? selfRelationshipGeometry(
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        data.selfLoopRank ?? 0,
+        bend?.axis === 'x' ? bend.coordinate : undefined,
+        data.selfLoopSide ?? 'right',
+      )
+    : orthogonalEdgeGeometry(
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+        axis,
+        bend?.axis === axis ? bend.coordinate : undefined,
+      )
+  const selected = data?.selected ?? false
   const emphasis = data?.emphasis ?? 'none'
   const muted = data?.muted ?? false
   const directed = emphasis === 'outgoing' || emphasis === 'incoming'
   const animated = directed && !prefersReducedMotion()
   const stroke =
-    emphasis === 'outgoing'
-      ? 'var(--diagram-edge-out)'
-      : emphasis === 'incoming'
-        ? 'var(--diagram-edge-in)'
-        : 'var(--diagram-edge-color)'
-  const strokeWidth = directed ? 'var(--diagram-edge-strong-width)' : 'var(--diagram-edge-width)'
+    selected
+      ? 'var(--diagram-edge-selected, var(--accent))'
+      : emphasis === 'outgoing'
+        ? 'var(--diagram-edge-out)'
+        : emphasis === 'incoming'
+          ? 'var(--diagram-edge-in)'
+          : 'var(--diagram-edge-color)'
+  const strokeWidth = selected
+    ? 'var(--diagram-edge-strong-width)'
+    : directed
+      ? 'var(--diagram-edge-strong-width)'
+      : 'var(--diagram-edge-width)'
   const edgeStyle: CSSProperties = { ...style, stroke, strokeWidth }
   const edgeClassName = [
     'diagram-edge',
+    selected ? 'diagram-edge--selected' : '',
     directed ? `diagram-edge--${emphasis}` : '',
     muted ? 'diagram-edge--muted' : '',
     animated ? 'diagram-edge--animated' : '',
@@ -65,10 +103,48 @@ export function CrowFootEdge({
     <>
       <BaseEdge
         id={id}
-        path={edgePath}
+        path={geometry.path}
         style={edgeStyle}
         className={edgeClassName}
         interactionWidth={interactionWidth}
+      />
+      {data?.selfLoop ? (
+        <EdgeLabelRenderer>
+          <span
+            className="pointer-events-none absolute select-none text-[10px] font-medium text-muted"
+            style={{
+              left: geometry.handleX + (data.selfLoopSide === 'left' ? -8 : 8),
+              top: geometry.handleY,
+              transform: 'translate(-50%, -50%) rotate(-90deg)',
+              whiteSpace: 'nowrap',
+            }}
+            data-testid={`diagram-edge-label-${id}`}
+          >
+            {data.localColumns?.[0]}
+          </span>
+        </EdgeLabelRenderer>
+      ) : null}
+      {/* biome-ignore lint/a11y/useSemanticElements: o alvo SVG cobre o traçado inteiro; um botão HTML não acompanha essa geometria. */}
+      <path
+        d={geometry.path}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={Math.max(interactionWidth ?? 12, 12)}
+        pointerEvents="stroke"
+        className="nodrag nopan"
+        role="button"
+        tabIndex={0}
+        aria-label={`Selecionar relacionamento ${data?.table ?? ''} → ${data?.relationship?.table ?? ''}`}
+        data-testid={`diagram-edge-hit-${id}`}
+        onClick={(event) => {
+          event.stopPropagation()
+          if (data?.table && data.relationship) data.onSelectEdge?.(id, data.table, data.relationship)
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          if (data?.table && data.relationship) data.onSelectEdge?.(id, data.table, data.relationship)
+        }}
       />
       <path
         d={manyFoot(sourceX, sourceY, outward(sourcePosition))}
@@ -76,6 +152,7 @@ export function CrowFootEdge({
         style={markStyle}
         transform={markTransform(sourceX, sourceY)}
         pointerEvents="none"
+        data-testid={`diagram-edge-many-marker-${id}`}
       />
       <path
         d={oneTick(targetX, targetY, outward(targetPosition))}
@@ -83,26 +160,33 @@ export function CrowFootEdge({
         style={markStyle}
         transform={markTransform(targetX, targetY)}
         pointerEvents="none"
+        data-testid={`diagram-edge-one-marker-${id}`}
       />
-      {data?.canEdit && relationship && table && onDelete ? (
+      {selected && data?.canEdit && data.onBendChange ? (
         <EdgeLabelRenderer>
           <button
             type="button"
-            className="nodrag nopan absolute rounded-full border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] text-red-600 shadow-sm hover:bg-red-50"
+            className="nodrag nopan absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-[2px] border-2 border-accent bg-white shadow-sm"
             style={{
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              left: geometry.handleX,
+              top: geometry.handleY,
               pointerEvents: 'all',
             }}
-            data-testid={`diagram-edge-delete-${id}`}
-            onClick={(event) => {
+            data-testid={`diagram-edge-bend-${id}`}
+            aria-label="Ajustar dobra do relacionamento"
+             onPointerDown={(event) => {
               event.stopPropagation()
-              onDelete(table, relationship)
+              draggingPointerId.current = event.pointerId
+              if (typeof event.currentTarget.setPointerCapture === 'function') {
+                event.currentTarget.setPointerCapture(event.pointerId)
+              }
             }}
-            aria-label={`Excluir relacionamento ${table} → ${relationship.table}`}
-            title="Excluir relacionamento"
-          >
-            ×
-          </button>
+            onPointerMove={(event) => {
+              if (draggingPointerId.current !== event.pointerId) return
+              event.stopPropagation()
+               data.onBendChange?.(id, data.selfLoop ? 'x' : geometry.axis, event.clientX, event.clientY)
+            }}
+          />
         </EdgeLabelRenderer>
       ) : null}
     </>

@@ -143,22 +143,21 @@ header area, updated whenever the model changes.
 
 ### Requirement: Canvas toolbar
 
-The diagram view MUST expose a toolbar with: a `Selecionar` mode (default) and
-a `Mover` mode that pans the canvas without changing the selection; zoom in,
-zoom out and fit-to-view; create table and create relationship; automatic
-layout; and the PNG/SVG export actions. Toolbar controls MUST have accessible
-labels and reflect the active mode. A `VIEWER` MUST see only navigation, zoom,
-fit and export actions.
-
-#### Scenario: Pan mode does not select
-
-- **WHEN** the user activates `Mover` and drags the empty canvas
-- **THEN** the viewport pans and the current selection is unchanged
+The diagram view MUST expose a toolbar with zoom in, zoom out, fit-to-view,
+create table, create relationship, automatic layout and PNG/SVG export actions.
+It MUST NOT expose separate `Selecionar` or `Mover` mode buttons. A `VIEWER`
+MUST see only navigation, zoom, fit and export actions. Toolbar controls MUST
+have accessible labels.
 
 #### Scenario: Select mode is the default
 
-- **WHEN** the diagram opens
-- **THEN** `Selecionar` is active and clicking a card selects it
+- **WHEN** the diagram opens and an editor clicks a table card
+- **THEN** the table is selected and can be moved by dragging without changing tools
+
+#### Scenario: Pan mode does not select
+
+- **WHEN** an editor drags an empty area of the canvas
+- **THEN** the viewport pans without changing the selected item
 
 #### Scenario: Viewer sees no editing controls
 
@@ -301,20 +300,21 @@ size MUST fall back to the default card size without error.
 
 ### Requirement: Collapsible relationship sections
 
-The relationship footer of a card MUST expose each section ("Chaves entre
-modelos" and "Chaves estrangeiras") as a collapsible accordion, with the
-expanded/collapsed state reflected in an accessible control.
+Each table card MUST expose its relationships in one collapsible section labelled
+“Chaves estrangeiras”. The section MUST start collapsed whenever a card is
+mounted, and its expanded/collapsed state MUST be reflected accessibly. All
+foreign-key relationships, including those crossing zones, MUST be represented
+in the section.
 
 #### Scenario: Collapsing the foreign keys
 
-- **WHEN** the user collapses "Chaves estrangeiras" on a card
-- **THEN** its rows are hidden and the column area gains the freed space
-- **AND** the control reports the collapsed state to assistive technology
+- **WHEN** a table card is first rendered
+- **THEN** “Chaves estrangeiras” is collapsed and its rows are hidden
 
 #### Scenario: Expanding restores the rows
 
-- **WHEN** the user expands the section again
-- **THEN** the rows are shown again without changing the model
+- **WHEN** the user expands “Chaves estrangeiras”
+- **THEN** all relationships for the table are shown without changing the model
 
 ### Requirement: Zoom range fits large models
 
@@ -380,9 +380,9 @@ The diagram MUST provide a collapsible metadata panel alongside the canvas when 
 Clicking an empty area of the diagram pane MUST clear the current table or
 column selection by returning to the database root selection. The cards MUST
 lose their highlight, the semantic tree MUST highlight the database row, and, in
-the workspace diagram mode, the item panel MUST close. Dragging a card MUST be
-possible from its whole header (excluding action buttons), not only from a small
-grip, and MUST remain unavailable to a `VIEWER`.
+the workspace diagram mode, the item panel MUST close. An editor MUST be able
+to drag a table from its body to move it; dragging empty canvas MUST pan the
+viewport. Both gestures MUST remain unavailable to a `VIEWER`.
 
 #### Scenario: Empty canvas click clears the table selection
 
@@ -391,71 +391,128 @@ grip, and MUST remain unavailable to a `VIEWER`.
 - **AND** the selection returns to the project database
 - **AND** the item panel closes
 
-#### Scenario: Dragging starts from the card header
+#### Scenario: Dragging starts from the card body
 
-- **WHEN** a `MEMBER` presses and drags the header of a card
+- **WHEN** an editor presses and drags a table card outside its interactive controls
 - **THEN** the card moves and the new position is persisted
-- **AND** clicking the table name still selects the table
+- **AND** its connected edges remain attached and are recalculated during the drag
+
+#### Scenario: Dragging empty canvas pans
+
+- **WHEN** an editor presses and drags an empty canvas area
+- **THEN** the viewport pans and table positions remain unchanged
 
 #### Scenario: Viewer cannot drag
+
+- **WHEN** a `VIEWER` drags a table card
+- **THEN** no position or layout write happens
+
+### Requirement: Connection points stay attached during table movement
+
+Each table MUST provide at least three candidate connection points on every side.
+Relationship edges MUST remain attached to a point on each endpoint table and
+reselect the best pair as tables move or resize; points are visible only during
+that manipulation.
+
+#### Scenario: Points appear while moving a table
+
+- **WHEN** an editor drags or resizes a table
+- **THEN** its connection points are visible while connected edges recalculate
+- **AND** the points are hidden again when the gesture ends
+
+#### Scenario: Edge endpoints are recalculated
+
+- **WHEN** a connected table is moved or resized
+- **THEN** each edge endpoint remains attached to a connection point on its table
+- **AND** the selected pair favors a short, outward-facing route
+
+#### Scenario: Removing an endpoint table cannot orphan an edge
+
+- **WHEN** a table with relationships is removed from the diagram
+- **THEN** its incident edges are removed or updated with the model
+- **AND** no edge endpoint remains unattached
+
+### Requirement: Relationship edges use orthogonal routes
+
+Relationship edges MUST use straight horizontal and vertical segments with
+square bends, keeping their endpoints attached to the selected connection points.
+
+#### Scenario: Edge route has no curves
+
+- **WHEN** a relationship is rendered between two table cards
+- **THEN** its path consists only of horizontal and vertical segments
+- **AND** its corners are not rounded
+
+### Requirement: Relationship edge can be selected and adjusted
+
+Clicking a relationship edge MUST select and emphasize it. An editor MUST be
+able to drag the bend control on the selected edge to adjust its route; the edge
+MUST NOT show a delete button.
+
+#### Scenario: Selected edge exposes a bend control
+
+- **WHEN** an editor selects a relationship edge
+- **THEN** the edge is emphasized and one bend control is shown on its route
+
+#### Scenario: Dragging the bend control updates the route
+
+- **WHEN** an editor drags the selected edge's bend control
+- **THEN** the bend moves with the pointer and the edge remains attached to both tables
+
+#### Scenario: Viewer cannot adjust an edge
+
+- **WHEN** a `VIEWER` selects a relationship edge
+- **THEN** no bend control is shown and dragging does not change the route
+
+### Requirement: Relationship edges are legible
+
+Relationship edges MUST connect their actual table/column endpoints and use a
+bounded, readable route that does not extend far outside the endpoints when
+tables are nearby. Edge direction and cardinality markers MUST remain visible.
+
+#### Scenario: Nearby tables have a compact edge
+
+- **WHEN** a relationship connects two nearby table cards
+- **THEN** its edge stays near the cards and visibly terminates at both endpoints
+
+#### Scenario: Relationship endpoints follow a resized table
+
+- **WHEN** a user resizes or moves a table that has relationships
+- **THEN** each relationship endpoint remains attached to its matching column handle on the table boundary
+- **AND** the edge is recalculated to connect both current handles
+
+### Requirement: Canvas keyboard shortcuts
+
+The canvas MUST let an editor clear selection with `Esc` and request deletion of
+the selected table with `Delete`; deletion MUST require confirmation and use the
+existing model-editing flow.
+
+#### Scenario: Escape clears selection
+
+- **WHEN** an editor presses `Esc` while a table is selected
+- **THEN** the selection returns to the database root and transient canvas modes close
+
+#### Scenario: Empty canvas click clears table selection
+
+- **WHEN** a table is selected and the user clicks an empty part of the canvas
+- **THEN** the table card is no longer highlighted and the selection returns to the database
+- **AND** the item panel closes
+
+#### Scenario: Escape restores a neutral canvas after table creation
+
+- **WHEN** a `MEMBER` presses Escape after selecting or creating a table
+- **THEN** item editing popovers close, relationship selection is canceled, and canvas tools remain usable
+
+#### Scenario: Viewer cannot drag a card
 
 - **WHEN** a `VIEWER` drags a card header
 - **THEN** no position or layout write happens
 
-### Requirement: Temporary pan mode with Ctrl
+#### Scenario: Delete asks for confirmation
 
-While the Ctrl key is held, the diagram MUST behave as the **Mover** tool: dragging
-the canvas pans the view and table cards MUST NOT be dragged, even when the drag
-starts over a card. Releasing Ctrl MUST restore the previous tool behavior
-(default **Selecionar**) without requiring a click. Losing window focus or
-switching tabs MUST release the temporary mode.
-
-#### Scenario: Ctrl enables pan while held
-
-- **WHEN** a `MEMBER` holds Ctrl and drags on the canvas
-- **THEN** the viewport pans instead of moving a table card
-
-#### Scenario: Releasing Ctrl restores card dragging
-
-- **WHEN** the user releases Ctrl
-- **THEN** dragging a card header moves the card again
-- **AND** the active toolbar tool is unchanged
-
-#### Scenario: Focus loss resets the modifier
-
-- **WHEN** the window loses focus while Ctrl is held
-- **THEN** the temporary pan mode is turned off
-
-### Requirement: Temporary pan mode feedback
-
-While the Ctrl key (left or right) is held, the toolbar MUST present **Mover** as
-pressed and **Selecionar** as not pressed, without changing the tool that is
-restored on release. The pane and cards MUST show a grab cursor in that mode and
-a grabbing cursor while the canvas is being dragged. Interactive areas (toolbar,
-controls, minimap, menus, dialogs and form fields) MUST NOT start the temporary
-pan when pressed.
-
-#### Scenario: Toolbar reflects the temporary mode
-
-- **WHEN** the user holds Ctrl on either side
-- **THEN** **Mover** is pressed in the toolbar and **Selecionar** is not
-
-#### Scenario: Releasing restores the toolbar state
-
-- **WHEN** the user releases Ctrl
-- **THEN** **Selecionar** is pressed again (unless **Mover** was chosen explicitly)
-
-#### Scenario: Cursor indicates the mode
-
-- **WHEN** Ctrl is held over the pane or a card
-- **THEN** the cursor is `grab`
-- **AND** while dragging the canvas it becomes `grabbing`
-
-#### Scenario: Interactive controls keep working
-
-- **WHEN** the user presses Ctrl on the toolbar, minimap, controls, a menu or a
-  form field
-- **THEN** the canvas does not start panning
+- **WHEN** an editor presses `Delete` while a table is selected
+- **THEN** the existing table-deletion confirmation is shown
+- **AND** canceling it leaves the table and layout unchanged
 
 ### Requirement: Wheel zoom and scrolling
 

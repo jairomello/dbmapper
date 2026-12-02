@@ -12,6 +12,7 @@ import {
 interface DiagramLayoutBody {
   zoneName: string
   positions: Record<string, { x: number; y: number; width?: number; height?: number }>
+  edgeBends: Record<string, { axis: 'x' | 'y'; coordinate: number }>
   viewport: { x: number; y: number }
   zoom: number
   updatedAt: string | null
@@ -35,6 +36,7 @@ interface DiagramDocumentInputBody {
   layouts: Array<{
     zoneName: string
     positions: Record<string, { x: number; y: number; width?: number; height?: number }>
+    edgeBends?: Record<string, { axis: 'x' | 'y'; coordinate: number }>
     viewport: { x: number; y: number }
     zoom: number
   }>
@@ -67,12 +69,14 @@ const DOCUMENT: DiagramDocumentInputBody = {
     {
       zoneName: 'Principal',
       positions: { cliente: { x: 10, y: 20 } },
+      edgeBends: {},
       viewport: { x: -5, y: 12 },
       zoom: 0.8,
     },
     {
       zoneName: 'Vendas',
       positions: { pedido: { x: 300.5, y: 40 } },
+      edgeBends: {},
       viewport: { x: 1, y: 2 },
       zoom: 1.5,
     },
@@ -105,6 +109,7 @@ describe('diagram-api: documento de layout com zonas', () => {
     expect(saved.body.layouts[0]).toEqual({
       zoneName: 'Principal',
       positions: { cliente: { x: 10, y: 20 } },
+      edgeBends: {},
       viewport: { x: -5, y: 12 },
       zoom: 0.8,
       updatedAt: expect.any(String),
@@ -113,6 +118,7 @@ describe('diagram-api: documento de layout com zonas', () => {
     expect(saved.body.layouts[1]).toEqual({
       zoneName: 'Vendas',
       positions: { pedido: { x: 300.5, y: 40 } },
+      edgeBends: {},
       viewport: { x: 1, y: 2 },
       zoom: 1.5,
       updatedAt: expect.any(String),
@@ -158,6 +164,47 @@ describe('diagram-api: documento de layout com zonas', () => {
     expect(loaded.body.layouts[1].positions).toEqual({ pedido: { x: 30, y: 40, width: 300, height: 280 } })
   })
 
+  test('persiste dobras por zona e rejeita eixo ou coordenada inválidos', async () => {
+    const id = await seedProject(context, sampleDatabase())
+    const edgeKey = 'cliente:id->pedido:cliente_id'
+    const input: DiagramDocumentInputBody = {
+      zones: [
+        { name: 'Principal', tabOrder: 0, members: ['cliente'] },
+        { name: 'Vendas', tabOrder: 1, members: ['pedido'] },
+      ],
+      layouts: [
+        {
+          zoneName: 'Principal',
+          positions: {},
+          edgeBends: { [edgeKey]: { axis: 'x', coordinate: 242.5 } },
+          viewport: { x: 0, y: 0 },
+          zoom: 1,
+        },
+        {
+          zoneName: 'Vendas',
+          positions: {},
+          edgeBends: { [edgeKey]: { axis: 'y', coordinate: 515 } },
+          viewport: { x: 0, y: 0 },
+          zoom: 1,
+        },
+      ],
+    }
+
+    const saved = await apiRequest<DiagramDocumentBody>(context, `/api/projects/${id}/diagram`, 'PUT', input)
+    expect(saved.response.status).toBe(200)
+    expect(saved.body.layouts.map((layout) => layout.edgeBends)).toEqual([
+      { [edgeKey]: { axis: 'x', coordinate: 242.5 } },
+      { [edgeKey]: { axis: 'y', coordinate: 515 } },
+    ])
+
+    const malformed = await apiRequest<ErrorBody>(context, `/api/projects/${id}/diagram`, 'PUT', {
+      ...input,
+      layouts: [{ ...input.layouts[0], edgeBends: { [edgeKey]: { axis: 'diagonal', coordinate: Number.NaN } } }],
+    })
+    expect(malformed.response.status).toBe(400)
+    expect(malformed.body.error.code).toBe('VALIDATION_ERROR')
+  })
+
   test('rejeita tamanho fora dos limites com envelope e sem gravar evento', async () => {
     const id = await seedProject(context, sampleDatabase())
     const input = {
@@ -200,6 +247,7 @@ describe('diagram-api: documento de layout com zonas', () => {
       {
         zoneName: 'Principal',
         positions: {},
+        edgeBends: {},
         viewport: { x: 0, y: 0 },
         zoom: 1,
         updatedAt: null,

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Canvas infinito · Protótipo DBMapper</title>
+    <link rel="stylesheet" href="04-canvas-infinito.css">
+</head>
+<body>
+    <header class="topbar">
+        <a class="brand" href="#" aria-label="DBMapper — protótipos">
+            <span class="brand-mark">D</span>
+            <span>DBMapper <small>PROTÓTIPO</small></span>
+        </a>
+        <div class="topbar-title">
+            <strong>Montador de diagramas</strong>
+            <span>Canvas infinito · exploração de interação</span>
+        </div>
+        <div class="topbar-status"><i></i> Alterações locais</div>
+    </header>
+
+    <main class="workspace">
+        <aside class="hint-card">
+            <span class="hint-icon">⌘</span>
+            <div><strong>Exemplo: funcionario</strong><p>Uma tabela com três auto-relacionamentos: gestor, mentor e substituto.</p></div>
+            <button id="dismissHint" class="icon-button" aria-label="Fechar dica">×</button>
+        </aside>
+
+        <svg id="canvas" aria-label="Canvas de diagrama" tabindex="0">
+            <defs>
+                <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+                    <circle cx="1" cy="1" r="1" fill="#d9d5ce"></circle>
+                </pattern>
+                <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#332c37" flood-opacity=".12"></feDropShadow>
+                </filter>
+            </defs>
+            <rect id="canvas-bg" width="100%" height="100%" fill="url(#grid)"></rect>
+            <g id="world"></g>
+        </svg>
+
+        <section class="toolbar" aria-label="Ferramentas do diagrama">
+            <button id="addRectangle" class="tool-button primary"><span class="plus">+</span> Novo retângulo</button>
+            <span class="toolbar-divider"></span>
+            <button id="connectMode" class="tool-button"><span class="connect-icon">⌁</span> Conectar</button>
+            <span class="toolbar-divider"></span>
+            <button id="deleteItem" class="tool-button danger" disabled><span>⌫</span> Excluir</button>
+            <div class="toolbar-spacer"></div>
+            <button id="zoomOut" class="zoom-button" aria-label="Diminuir zoom">−</button>
+            <span id="zoomLabel" class="zoom-label">100%</span>
+            <button id="zoomIn" class="zoom-button" aria-label="Aumentar zoom">+</button>
+            <span class="toolbar-divider"></span>
+            <button id="fitCanvas" class="tool-button fit-button">Centralizar</button>
+        </section>
+
+        <div class="statusbar">
+            <span id="selectionStatus">Nenhum objeto selecionado</span>
+            <span>Scroll: mover · Ctrl + scroll: zoom · Shift + scroll: mover na horizontal</span>
+        </div>
+        <div id="toast" class="toast" role="status"></div>
+        <dialog id="selfRelationshipDialog" class="relationship-dialog" aria-labelledby="selfRelationshipTitle">
+            <form id="selfRelationshipForm">
+                <span class="dialog-eyebrow">AUTO-RELACIONAMENTO</span>
+                <h2 id="selfRelationshipTitle">Confirmar relacionamento</h2>
+                <p>
+                    A tabela <strong id="selfRelationshipTableName"></strong> vai se relacionar com ela mesma.
+                    Deseja continuar? Informe o nome da coluna de chave estrangeira que será criada nessa tabela.
+                </p>
+                <label for="foreignKeyName">Nome da coluna FK</label>
+                <input id="foreignKeyName" name="foreignKeyName" type="text" placeholder="Ex.: gestor_id" required maxlength="100" autocomplete="off">
+                <div class="dialog-actions">
+                    <button id="cancelSelfRelationship" class="tool-button" type="button">Cancelar</button>
+                    <button class="tool-button primary" type="submit">Criar relacionamento</button>
+                </div>
+            </form>
+        </dialog>
+    </main>
+    <script src="04-canvas-infinito.js"></script>
+</body>
+</html>

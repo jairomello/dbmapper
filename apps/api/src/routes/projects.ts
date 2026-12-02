@@ -29,6 +29,7 @@ function diagramDocumentView(document: DiagramDocumentRecord) {
     layouts: document.layouts.map((layout) => ({
       zoneName: layout.zoneName,
       positions: layout.positions,
+      edgeBends: layout.edgeBends,
       viewport: { x: layout.viewportX, y: layout.viewportY },
       zoom: layout.zoom,
       updatedAt: layout.updatedAt,
@@ -156,6 +157,7 @@ export function registerProjectRoutes(app: Hono<AppEnv>, persistence: Persistenc
           layouts: payload.layouts.map((layout) => ({
             zoneName: layout.zoneName,
             positions: layout.positions,
+            edgeBends: layout.edgeBends,
             viewportX: layout.viewport.x,
             viewportY: layout.viewport.y,
             zoom: layout.zoom,
@@ -167,6 +169,7 @@ export function registerProjectRoutes(app: Hono<AppEnv>, persistence: Persistenc
             {
               zoneName: DEFAULT_DIAGRAM_ZONE,
               positions: payload.positions,
+              edgeBends: payload.edgeBends,
               viewportX: payload.viewport.x,
               viewportY: payload.viewport.y,
               zoom: payload.zoom,

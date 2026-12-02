@@ -46,6 +46,7 @@ import type {
   DescriptionItemType,
   DiagramDocumentIssue,
   DiagramDocumentRecord,
+  DiagramEdgeBend,
   DiagramLayoutRecord,
   DiagramPosition,
   DiagramZoneInput,
@@ -120,6 +121,32 @@ function parseDiagramPositions(value: string): Record<string, DiagramPosition> {
   }
 
   return positions
+}
+
+function parseDiagramEdgeBends(value: string): Record<string, DiagramEdgeBend> {
+  const parsed = parseJsonObject(value)
+  const rawBends =
+    parsed.positions !== null && typeof parsed.positions === 'object' && !Array.isArray(parsed.positions)
+      ? parsed.edgeBends
+      : undefined
+  if (rawBends === null || typeof rawBends !== 'object' || Array.isArray(rawBends)) return {}
+
+  const bends: Record<string, DiagramEdgeBend> = {}
+  for (const [key, raw] of Object.entries(rawBends)) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const { axis, coordinate } = raw as { axis?: unknown; coordinate?: unknown }
+    if ((axis !== 'x' && axis !== 'y') || typeof coordinate !== 'number' || !Number.isFinite(coordinate)) continue
+    bends[key] = { axis, coordinate }
+  }
+  return bends
+}
+
+function parseDiagramLayoutPositions(value: string): Record<string, DiagramPosition> {
+  const parsed = parseJsonObject(value)
+  if (parsed.positions !== null && typeof parsed.positions === 'object' && !Array.isArray(parsed.positions)) {
+    return parseDiagramPositions(JSON.stringify(parsed.positions))
+  }
+  return parseDiagramPositions(value)
 }
 
 function toDdlBaselineDocument(database: DatabaseModel): DatabaseModel {
@@ -917,6 +944,7 @@ export function createSqlitePersistence(
           projectId,
           zoneName,
           positions: {},
+          edgeBends: {},
           viewportX: 0,
           viewportY: 0,
           zoom: 1,
@@ -926,7 +954,7 @@ export function createSqlitePersistence(
       }
 
       const positions: Record<string, DiagramPosition> = {}
-      for (const [name, position] of Object.entries(parseDiagramPositions(row.positionsJson))) {
+      for (const [name, position] of Object.entries(parseDiagramLayoutPositions(row.positionsJson))) {
         if (tableNames.has(name)) positions[name] = position
       }
 
@@ -934,6 +962,7 @@ export function createSqlitePersistence(
         projectId: row.projectId,
         zoneName: row.zoneName,
         positions,
+        edgeBends: parseDiagramEdgeBends(row.positionsJson),
         viewportX: row.viewportX,
         viewportY: row.viewportY,
         zoom: row.zoom,
@@ -946,7 +975,8 @@ export function createSqlitePersistence(
       const now = input.now ?? new Date().toISOString()
       const zoneName = input.zoneName ?? DEFAULT_DIAGRAM_ZONE
       const actorUserId = input.actorUserId ?? input.audit?.actorUserId ?? null
-      const positionsJson = JSON.stringify(input.positions)
+      const edgeBends = input.edgeBends ?? {}
+      const positionsJson = JSON.stringify({ positions: input.positions, edgeBends })
 
       return db.transaction((tx) => {
         const exists = tx.select({ id: projects.id }).from(projects).where(eq(projects.id, input.projectId)).get()
@@ -994,6 +1024,7 @@ export function createSqlitePersistence(
           projectId: input.projectId,
           zoneName,
           positions: input.positions,
+          edgeBends,
           viewportX: input.viewportX,
           viewportY: input.viewportY,
           zoom: input.zoom,
@@ -1050,6 +1081,7 @@ export function createSqlitePersistence(
             projectId,
             zoneName: zone.name,
             positions: {},
+            edgeBends: {},
             viewportX: 0,
             viewportY: 0,
             zoom: 1,
@@ -1059,7 +1091,7 @@ export function createSqlitePersistence(
         }
 
         const positions: Record<string, DiagramPosition> = {}
-        for (const [name, position] of Object.entries(parseDiagramPositions(row.positionsJson))) {
+        for (const [name, position] of Object.entries(parseDiagramLayoutPositions(row.positionsJson))) {
           if (knownTables.has(name)) positions[name] = position
         }
 
@@ -1067,6 +1099,7 @@ export function createSqlitePersistence(
           projectId: row.projectId,
           zoneName: row.zoneName,
           positions,
+          edgeBends: parseDiagramEdgeBends(row.positionsJson),
           viewportX: row.viewportX,
           viewportY: row.viewportY,
           zoom: row.zoom,
@@ -1201,7 +1234,10 @@ export function createSqlitePersistence(
             if (knownTables.has(name)) positions[name] = position
           }
 
-          const positionsJson = JSON.stringify(positions)
+          const positionsJson = JSON.stringify({
+            positions,
+            edgeBends: layout.edgeBends ?? {},
+          })
           tx.insert(diagramLayoutsTable)
             .values({
               projectId: input.projectId,

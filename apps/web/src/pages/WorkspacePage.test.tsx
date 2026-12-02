@@ -529,6 +529,34 @@ describe('WorkspacePage diagram zones', () => {
     await waitFor(() => expect(screen.getByTestId('diagram-table-count').textContent).toBe('2 tabelas'))
   })
 
+  test('cria tabela na zona ativa e mantém canvas utilizável depois da criação', async () => {
+    stubDiagramRect()
+    const stub = stubProjectWithDiagram('MEMBER', zonedLayout())
+    renderApp(['/project/projeto-1'])
+
+    await screen.findByTestId('table-row-cliente')
+    fireEvent.click(screen.getByTestId('view-diagram'))
+    await screen.findByTestId('diagram-zone-tab-Geografia')
+    fireEvent.click(screen.getByTestId('diagram-zone-tab-Geografia'))
+    await screen.findByTestId('diagram-node-pedido')
+
+    fireEvent.click(screen.getByTestId('diagram-add-table'))
+    await screen.findByTestId('diagram-node-nova_tabela')
+    await waitFor(() => expect(stub.modelPuts.length).toBeGreaterThan(0))
+    await waitFor(() => expect(stub.puts.some((put) => put.zones?.some(
+      (zone) => zone.name === 'Geografia' && zone.members?.includes('nova_tabela'),
+    ))).toBe(true))
+    expect(screen.getByTestId('diagram-zone-tab-Geografia').getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('diagram-editor-panel')).toBeNull())
+    expect(screen.queryByTestId('diagram-tool-select')).toBeNull()
+    expect(screen.queryByTestId('diagram-tool-move')).toBeNull()
+    fireEvent.click(screen.getByTestId('diagram-zoom-in'))
+    fireEvent.click(screen.getByLabelText('Editar tabela nova_tabela'))
+    expect(await screen.findByRole('dialog', { name: 'Editar tabela' })).toBeTruthy()
+  })
+
   test('tabela fora do diagrama aparece marcada na árvore e pode ser adicionada à aba atual', async () => {
     stubDiagramRect()
     const layout: DiagramLayout = {

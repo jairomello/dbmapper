@@ -39,7 +39,9 @@ export function RelationshipDialog({ database, source, target, onCancel, onConfi
         aria-label="Novo relacionamento"
       >
         <header className="border-b border-slate-200 px-4 py-3">
-          <h2 className="text-sm font-semibold text-ink">Novo relacionamento 1:n</h2>
+          <h2 className="text-sm font-semibold text-ink">
+            {source === target ? 'Novo auto-relacionamento' : 'Novo relacionamento 1:n'}
+          </h2>
           <p className="mt-0.5 text-xs text-slate-500">
             {source} → {target}
             {referencedColumn ? ` · referencia ${target}.${referencedColumn}` : ''}

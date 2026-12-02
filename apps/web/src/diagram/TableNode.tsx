@@ -3,7 +3,7 @@ import type { RelationshipModel } from '@dbmapper/domain'
 import { useCallback, useRef, useState } from 'react'
 import { EMPTY_RELATIONSHIP_KEYS, type DiagramNode, type DiagramRelationshipKey } from './layout'
 
-type SectionKey = 'crossZone' | 'foreign'
+type SectionKey = 'foreign'
 
 export function TableNode({ id, data }: NodeProps<DiagramNode>) {
   const {
@@ -27,11 +27,13 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
     onDeleteColumn,
     onDeleteRelationship,
     onResize,
+    onResizeEnd,
+    showConnectionPoints = false,
     onExpand,
   } = data
   const highlighted = searchActive && tableMatch
 
-  const [expanded, setExpanded] = useState<Record<SectionKey, boolean>>({ crossZone: true, foreign: true })
+  const [expanded, setExpanded] = useState<Record<SectionKey, boolean>>({ foreign: false })
   const nodeId = useNodeId()
   const updateNodeInternals = useUpdateNodeInternals()
   const frame = useRef<number | null>(null)
@@ -126,7 +128,7 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
     )
   }
 
-  const hasKeys = keys.crossZone.length > 0 || keys.foreign.length > 0
+  const hasKeys = keys.foreign.length > 0
 
   return (
     <div
@@ -144,7 +146,14 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
           minHeight={100}
           maxWidth={1200}
           maxHeight={4000}
-          onResizeEnd={(_event, params) => onResize?.(table.name, params.width, params.height)}
+          onResize={(_event, params) => {
+            remeasureHandles()
+            onResize?.(table.name, params.width, params.height)
+          }}
+          onResizeEnd={(_event, params) => {
+            onResize?.(table.name, params.width, params.height)
+            onResizeEnd?.()
+          }}
           lineClassName="!border-accent"
           handleClassName="!h-2 !w-2 !rounded-sm !border !border-accent !bg-white"
         />
@@ -225,7 +234,7 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
               />
               <button
                 type="button"
-                className={`nodrag nopan flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-5 pr-3 text-left text-xs ${
+                className={`flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-5 pr-3 text-left text-xs ${
                   columnActive
                     ? 'bg-accent-soft font-medium text-accent'
                     : columnMatch
@@ -300,6 +309,44 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
         })}
       </ul>
 
+      {(['top', 'right', 'bottom', 'left'] as const).flatMap((side) =>
+        [
+          { id: 'quarter', index: 0, ratio: 0.25 },
+          { id: 'middle', index: 1, ratio: 0.5 },
+          { id: 'three-quarter', index: 2, ratio: 0.75 },
+        ].flatMap(({ id, index, ratio }) => {
+          const position = {
+            top: Position.Top,
+            right: Position.Right,
+            bottom: Position.Bottom,
+            left: Position.Left,
+          }[side]
+          const style =
+            side === 'top'
+              ? { left: `${ratio * 100}%`, top: 0, transform: 'translate(-50%, -50%)' }
+              : side === 'right'
+                ? { left: '100%', top: `${ratio * 100}%`, transform: 'translate(-50%, -50%)' }
+                : side === 'bottom'
+                  ? { left: `${ratio * 100}%`, top: '100%', transform: 'translate(-50%, -50%)' }
+                  : { left: 0, top: `${ratio * 100}%`, transform: 'translate(-50%, -50%)' }
+
+          return (['source', 'target'] as const).map((type) => (
+            <Handle
+              key={`anchor:${side}:${id}:${type}`}
+              id={`anchor:${side}:${index}`}
+              type={type}
+              position={position}
+              isConnectable={false}
+              style={style}
+              className={`!h-2 !w-2 !border !border-accent !bg-surface transition-opacity ${
+                showConnectionPoints ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
+              aria-hidden="true"
+            />
+          ))
+        }),
+      )}
+
       {compact && hiddenColumns > 0 && onExpand ? (
         <button
           type="button"
@@ -320,26 +367,14 @@ export function TableNode({ id, data }: NodeProps<DiagramNode>) {
           className="shrink-0 space-y-1 border-t border-line px-3 py-1.5"
           data-testid={canEdit ? `diagram-relationships-${table.name}` : `diagram-keys-${table.name}`}
         >
-          {keys.crossZone.length > 0 ? (
-            <section data-testid={`diagram-cross-zone-${table.name}`}>
-              {sectionHeader('crossZone', 'Chaves entre modelos', 'indigo')}
-              {expanded.crossZone ? (
-                <ul id={`diagram-crossZone-rows-${table.name}`} className="mt-1 space-y-1">
-                  {keys.crossZone.map(keyRow)}
-                </ul>
-              ) : null}
-            </section>
-          ) : null}
-          {keys.foreign.length > 0 ? (
-            <section data-testid={`diagram-foreign-keys-${table.name}`}>
-              {sectionHeader('foreign', 'Chaves estrangeiras', 'rose')}
-              {expanded.foreign ? (
-                <ul id={`diagram-foreign-rows-${table.name}`} className="mt-1 space-y-1">
-                  {keys.foreign.map(keyRow)}
-                </ul>
-              ) : null}
-            </section>
-          ) : null}
+          <section data-testid={`diagram-foreign-keys-${table.name}`}>
+            {sectionHeader('foreign', 'Chaves estrangeiras', 'rose')}
+            {expanded.foreign ? (
+              <ul id={`diagram-foreign-rows-${table.name}`} className="mt-1 space-y-1">
+                {keys.foreign.map(keyRow)}
+              </ul>
+            ) : null}
+          </section>
         </div>
       ) : null}
     </div>

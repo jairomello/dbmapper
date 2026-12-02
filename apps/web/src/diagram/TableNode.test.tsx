@@ -64,6 +64,7 @@ describe('TableNode', () => {
     fireEvent.click(screen.getByLabelText('Excluir coluna pedido.id'))
 
     const footer = screen.getByTestId('diagram-relationships-pedido')
+    fireEvent.click(screen.getByTestId('diagram-foreign-toggle-pedido'))
     fireEvent.click(within(footer).getByRole('button', { name: 'Excluir relacionamento pedido → cliente' }))
 
     expect(calls).toEqual([
@@ -88,22 +89,38 @@ describe('TableNode', () => {
     expect(screen.getByLabelText('Selecionar coluna pedido.id')).toBeTruthy()
   })
 
-  test('recolhe e expande a seção de chaves estrangeiras', () => {
+  test('mantém os pontos candidatos ocultos em repouso e mostra-os durante a manipulação', () => {
+    const { rerender } = renderNode(true)
+    const hiddenPoints = document.querySelectorAll('.react-flow__handle[data-handleid^="anchor:"]')
+    expect(hiddenPoints.length).toBe(24)
+    expect(hiddenPoints[0]?.className).toContain('opacity-0')
+
+    rerender(
+      <ReactFlowProvider>
+        <TableNode {...nodeProps(true, { showConnectionPoints: true })} />
+      </ReactFlowProvider>,
+    )
+    const visiblePoints = document.querySelectorAll('.react-flow__handle[data-handleid^="anchor:"]')
+    expect(visiblePoints[0]?.className).toContain('opacity-100')
+  })
+
+  test('inicia com chaves estrangeiras recolhidas e permite expandir/recolher', () => {
     renderNode(true)
 
     const toggle = screen.getByTestId('diagram-foreign-toggle-pedido')
     const section = screen.getByTestId('diagram-foreign-keys-pedido')
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(toggle.getAttribute('aria-controls')).toBe('diagram-foreign-rows-pedido')
-    expect(section.textContent).toContain('cliente')
-
-    fireEvent.click(toggle)
+    expect(toggle.textContent).toContain('Chaves estrangeiras')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.getAttribute('aria-controls')).toBe('diagram-foreign-rows-pedido')
     expect(section.textContent).not.toContain('cliente (cliente_id)')
 
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect(section.textContent).toContain('cliente')
+    expect(section.textContent).toContain('cliente (cliente_id)')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(section.textContent).not.toContain('cliente (cliente_id)')
   })
 
   test('no modo 1:n o clique no cabeçalho escolhe a tabela em vez de selecionar', () => {

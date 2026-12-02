@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Database } from 'bun:sqlite'
 import type { DatabaseModel } from '@dbmapper/domain'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { DiagramDocumentValidationError, type PutDiagramDocumentInput } from '../ports'
@@ -151,6 +152,7 @@ describe('persistência SQLite', () => {
       const saved = persistence.projects.putDiagramLayout({
         projectId: created.id,
         positions: { cliente: { x: 10, y: 20 }, pedido: { x: 300.5, y: 40 } },
+        edgeBends: { 'cliente:id->pedido:cliente_id': { axis: 'x', coordinate: 250 } },
         viewportX: -5,
         viewportY: 12,
         zoom: 0.8,
@@ -161,6 +163,7 @@ describe('persistência SQLite', () => {
       expect(loaded).not.toBeNull()
       expect(loaded!.zoneName).toBe('Principal')
       expect(loaded!.positions).toEqual({ cliente: { x: 10, y: 20 }, pedido: { x: 300.5, y: 40 } })
+      expect(loaded!.edgeBends).toEqual({ 'cliente:id->pedido:cliente_id': { axis: 'x', coordinate: 250 } })
       expect(loaded!.viewportX).toBe(-5)
       expect(loaded!.viewportY).toBe(12)
       expect(loaded!.zoom).toBe(0.8)
@@ -175,6 +178,7 @@ describe('persistência SQLite', () => {
 
       const reloaded = persistence.projects.getDiagramLayout(created.id)
       expect(reloaded!.positions).toEqual({ cliente: { x: 99, y: 100 } })
+      expect(reloaded!.edgeBends).toEqual({})
       expect(reloaded!.zoom).toBe(1.5)
       expect(reloaded!.viewportX).toBe(1)
       expect(reloaded!.viewportY).toBe(2)
@@ -195,12 +199,46 @@ describe('persistência SQLite', () => {
         viewportX: 0,
         viewportY: 0,
         zoom: 1,
+        edgeBends: { 'cliente:id->pedido:cliente_id': { axis: 'y', coordinate: 440 } },
       })
 
       const loaded = persistence.projects.getDiagramLayout(created.id)
       expect(loaded!.positions).toEqual({ cliente: { x: 1, y: 2 } })
     } finally {
       persistence.close()
+    }
+  })
+
+  test('lê linhas antigas que guardavam somente o mapa de posições', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dbmapper-legacy-layout-'))
+    directories.push(directory)
+    const path = join(directory, 'legacy.db')
+    const persistence = createSqlitePersistence(path, { migrate: true })
+    const created = persistence.projects.create({ name: 'Layout legado' })
+    persistence.projects.replaceModel(created.id, database)
+    persistence.projects.putDiagramLayout({
+      projectId: created.id,
+      positions: { cliente: { x: 1, y: 2 } },
+      viewportX: 3,
+      viewportY: 4,
+      zoom: 1,
+    })
+    persistence.close()
+
+    const raw = new Database(path)
+    raw.query('UPDATE diagram_layouts SET positions_json = ? WHERE project_id = ?').run(
+      JSON.stringify({ cliente: { x: 11, y: 22 } }),
+      created.id,
+    )
+    raw.close()
+
+    const reopened = createSqlitePersistence(path, { migrate: false })
+    try {
+      const loaded = reopened.projects.getDiagramLayout(created.id)
+      expect(loaded!.positions).toEqual({ cliente: { x: 11, y: 22 } })
+      expect(loaded!.edgeBends).toEqual({})
+    } finally {
+      reopened.close()
     }
   })
 
@@ -215,6 +253,7 @@ describe('persistência SQLite', () => {
         projectId: created.id,
         zoneName: 'Principal',
         positions: {},
+        edgeBends: {},
         viewportX: 0,
         viewportY: 0,
         zoom: 1,

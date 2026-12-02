@@ -87,9 +87,17 @@ const diagramPositionSchema = z
   })
   .strict()
 
+const diagramEdgeBendSchema = z
+  .object({
+    axis: z.enum(['x', 'y']),
+    coordinate: z.number().finite(),
+  })
+  .strict()
+
 export const diagramLayoutSchema = z
   .object({
     positions: z.record(z.string().trim().min(1).max(200), diagramPositionSchema).default({}),
+    edgeBends: z.record(z.string().trim().min(1).max(500), diagramEdgeBendSchema).default({}),
     viewport: z
       .object({
         x: z.number().finite(),
@@ -113,6 +121,7 @@ const diagramDocumentLayoutSchema = z
   .object({
     zoneName: z.string().trim().min(1).max(200),
     positions: z.record(z.string().trim().min(1).max(200), diagramPositionSchema).default({}),
+    edgeBends: z.record(z.string().trim().min(1).max(500), diagramEdgeBendSchema).default({}),
     viewport: z
       .object({
         x: z.number().finite(),

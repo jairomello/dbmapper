@@ -1,7 +1,8 @@
 import type { ColumnModel, DatabaseModel, RelationshipModel, TableModel } from '@dbmapper/domain'
 import { type Edge, type Node, type NodeHandle, Position } from '@xyflow/react'
-import type { DiagramPosition } from '../api/types'
+import type { DiagramEdgeBend, DiagramPosition } from '../api/types'
 import type { Selection } from '../lib/selection'
+import { bestConnectionPair, type ConnectionRect } from './connectionGeometry'
 import {
   DIAGRAM_NODE_WIDTH,
   estimatedFooterHeight,
@@ -13,9 +14,6 @@ import {
 
 export { DIAGRAM_NODE_WIDTH, gridPosition }
 
-const HANDLE_SIZE = 8
-const HANDLE_INSET = 4
-
 export interface DiagramRelationshipKey {
   table: string
   direction: 'outgoing' | 'incoming'
@@ -25,11 +23,10 @@ export interface DiagramRelationshipKey {
 }
 
 export interface DiagramRelationshipKeys {
-  crossZone: DiagramRelationshipKey[]
   foreign: DiagramRelationshipKey[]
 }
 
-export const EMPTY_RELATIONSHIP_KEYS: DiagramRelationshipKeys = { crossZone: [], foreign: [] }
+export const EMPTY_RELATIONSHIP_KEYS: DiagramRelationshipKeys = { foreign: [] }
 
 export type EdgeEmphasis = 'outgoing' | 'incoming' | 'none'
 
@@ -60,6 +57,8 @@ export interface DiagramNodeData extends Record<string, unknown> {
   onDeleteColumn?: (table: string, column: string) => void
   onDeleteRelationship?: (table: string, relationship: RelationshipModel) => void
   onResize?: (table: string, width: number, height: number) => void
+  onResizeEnd?: () => void
+  showConnectionPoints?: boolean
   onExpand?: (table: string) => void
 }
 
@@ -74,16 +73,28 @@ export interface DiagramEdgeData extends Record<string, unknown> {
   table?: string
   relationship?: RelationshipModel
   canEdit?: boolean
+  selected?: boolean
+  edgeBend?: DiagramEdgeBend
+  onBendChange?: (edgeKey: string, axis: 'x' | 'y', clientX: number, clientY: number) => void
+  onSelectEdge?: (edgeKey: string, table: string, relationship: RelationshipModel) => void
   emphasis: EdgeEmphasis
   muted: boolean
   onDelete?: (table: string, relationship: RelationshipModel) => void
+  selfLoop?: boolean
+  selfLoopRank?: number
+  selfLoopCount?: number
+  selfLoopSide?: 'left' | 'right'
 }
 
 export type DiagramEdge = Edge<DiagramEdgeData, 'crowsfoot'>
 
-function initialHandles(columns: readonly ColumnModel[]): NodeHandle[] {
-  return columns.flatMap((column, index) => {
-    const y = NODE_HEADER_HEIGHT + index * NODE_COLUMN_HEIGHT + NODE_COLUMN_HEIGHT / 2 - HANDLE_SIZE / 2
+const HANDLE_SIZE = 8
+const HANDLE_INSET = 4
+
+function initialHandles(columns: readonly ColumnModel[], width: number, height: number): NodeHandle[] {
+  const columnHandles = columns.flatMap((column, index) => {
+    const requestedY = NODE_HEADER_HEIGHT + index * NODE_COLUMN_HEIGHT + NODE_COLUMN_HEIGHT / 2 - HANDLE_SIZE / 2
+    const y = Math.min(requestedY, Math.max(HANDLE_INSET, height - HANDLE_SIZE - HANDLE_INSET))
     return [
       {
         id: `col:${column.name}`,
@@ -98,13 +109,62 @@ function initialHandles(columns: readonly ColumnModel[]): NodeHandle[] {
         id: `col:${column.name}`,
         type: 'source' as const,
         position: Position.Right,
-        x: DIAGRAM_NODE_WIDTH - HANDLE_SIZE - HANDLE_INSET,
+        x: width - HANDLE_SIZE - HANDLE_INSET,
+        y,
+        width: HANDLE_SIZE,
+        height: HANDLE_SIZE,
+      },
+      {
+        id: `self-target:col:${column.name}`,
+        type: 'target' as const,
+        position: Position.Right,
+        x: width - HANDLE_SIZE - HANDLE_INSET,
+        y,
+        width: HANDLE_SIZE,
+        height: HANDLE_SIZE,
+      },
+      {
+        id: `self-source-left:col:${column.name}`,
+        type: 'source' as const,
+        position: Position.Left,
+        x: HANDLE_INSET,
+        y,
+        width: HANDLE_SIZE,
+        height: HANDLE_SIZE,
+      },
+      {
+        id: `self-target-left:col:${column.name}`,
+        type: 'target' as const,
+        position: Position.Left,
+        x: HANDLE_INSET,
         y,
         width: HANDLE_SIZE,
         height: HANDLE_SIZE,
       },
     ]
   })
+  const connectionHandles = (['top', 'right', 'bottom', 'left'] as const).flatMap((side) =>
+    [0.25, 0.5, 0.75].flatMap((ratio, index) => {
+      const x = side === 'left' ? 0 : side === 'right' ? width : width * ratio
+      const y = side === 'top' ? 0 : side === 'bottom' ? height : height * ratio
+      const position = {
+        top: Position.Top,
+        right: Position.Right,
+        bottom: Position.Bottom,
+        left: Position.Left,
+      }[side]
+      return (['source', 'target'] as const).map((type) => ({
+        id: `anchor:${side}:${index}`,
+        type,
+        position,
+        x: Math.min(width - HANDLE_SIZE, Math.max(0, x - HANDLE_SIZE / 2)),
+        y: Math.min(height - HANDLE_SIZE, Math.max(0, y - HANDLE_SIZE / 2)),
+        width: HANDLE_SIZE,
+        height: HANDLE_SIZE,
+      }))
+    }),
+  )
+  return [...columnHandles, ...connectionHandles]
 }
 
 export function compactColumns(table: TableModel): ColumnModel[] {
@@ -157,24 +217,19 @@ export function selectedTableOf(selection: Selection): string | null {
 
 export function buildRelationshipKeys(
   database: DatabaseModel,
-  zoneOf: (table: string) => string | null,
 ): Record<string, DiagramRelationshipKeys> {
   const visible = visibleTables(database)
   const visibleNames = new Set(visible.map((table) => table.name))
   const keys: Record<string, DiagramRelationshipKeys> = {}
 
   function entry(table: string): DiagramRelationshipKeys {
-    keys[table] ??= { crossZone: [], foreign: [] }
+    keys[table] ??= { foreign: [] }
     return keys[table]
   }
 
   for (const table of visible) {
-    const sourceZone = zoneOf(table.name)
-
     for (const relationship of table.relationships?.parents ?? []) {
       if (!visibleNames.has(relationship.table)) continue
-      const targetZone = zoneOf(relationship.table)
-      const crossZone = sourceZone !== null && targetZone !== null && sourceZone !== targetZone
       const shared = {
         localColumns: relationship.local_columns,
         referencedColumns: relationship.referenced_columns,
@@ -183,10 +238,8 @@ export function buildRelationshipKeys(
 
       const sourceKeys = entry(table.name)
       const targetKeys = entry(relationship.table)
-      const target = crossZone ? 'crossZone' : 'foreign'
-
-      sourceKeys[target].push({ ...shared, table: relationship.table, direction: 'outgoing' })
-      targetKeys[target].push({ ...shared, table: table.name, direction: 'incoming' })
+      sourceKeys.foreign.push({ ...shared, table: relationship.table, direction: 'outgoing' })
+      targetKeys.foreign.push({ ...shared, table: table.name, direction: 'incoming' })
     }
   }
 
@@ -286,6 +339,8 @@ export function createDiagramNodes(options: {
   onDeleteColumn?: (table: string, column: string) => void
   onDeleteRelationship?: (table: string, relationship: RelationshipModel) => void
   onResize?: (table: string, width: number, height: number) => void
+  onResizeEnd?: () => void
+  showConnectionPoints?: boolean
   onExpand?: (table: string) => void
 }): DiagramNode[] {
   const {
@@ -308,10 +363,12 @@ export function createDiagramNodes(options: {
     onDeleteColumn,
     onDeleteRelationship,
     onResize,
+    onResizeEnd,
+    showConnectionPoints,
     onExpand,
   } = options
   const searchActive = query.trim().length > 0
-  const diagramKeys = keys ?? buildRelationshipKeys(database, () => null)
+  const diagramKeys = keys ?? buildRelationshipKeys(database)
   const selectedTable = selectedTableOf(selection)
   const incident = incidentTableNames(database, selectedTable)
 
@@ -347,7 +404,7 @@ export function createDiagramNodes(options: {
       height,
       style: { width, height },
       measured: { width, height },
-      handles: initialHandles(columns),
+      handles: initialHandles(columns, width, height),
       className: emphasis === 'none' ? undefined : `diagram-node--${emphasis}`,
       data: {
         table,
@@ -372,10 +429,11 @@ export function createDiagramNodes(options: {
         onDeleteColumn,
         onDeleteRelationship,
         onResize,
+        onResizeEnd,
+        showConnectionPoints,
         onExpand,
       },
       draggable,
-      dragHandle: '.diagram-drag-handle',
       selected: active,
     }
   })
@@ -386,10 +444,22 @@ export function createDiagramEdges(
   options: {
     canEdit?: boolean
     selectedTable?: string | null
-    onDelete?: (table: string, relationship: RelationshipModel) => void
+    selectedEdgeId?: string | null
+    edgeBends?: Record<string, DiagramEdgeBend>
+    nodeRects?: Record<string, ConnectionRect>
+    onBendChange?: (edgeKey: string, axis: 'x' | 'y', clientX: number, clientY: number) => void
+    onSelectEdge?: (edgeKey: string, table: string, relationship: RelationshipModel) => void
   } = {},
 ): DiagramEdge[] {
-  const { canEdit, selectedTable = null, onDelete } = options
+  const {
+    canEdit,
+    selectedTable = null,
+    selectedEdgeId = null,
+    edgeBends = {},
+    nodeRects,
+    onBendChange,
+    onSelectEdge,
+  } = options
   const tables = visibleTables(database)
   const byName = new Map(tables.map((table) => [table.name, table]))
   const selectionActive = selectedTable !== null && byName.has(selectedTable)
@@ -398,6 +468,10 @@ export function createDiagramEdges(
 
   for (const table of tables) {
     const sourceColumns = new Set(table.columns.map((column) => column.name))
+    const selfRelationships = (table.relationships?.parents ?? [])
+      .filter((relationship) => relationship.table === table.name)
+      .sort((a, b) => table.columns.findIndex((column) => column.name === a.local_columns[0]) -
+        table.columns.findIndex((column) => column.name === b.local_columns[0]))
 
     for (const relationship of table.relationships?.parents ?? []) {
       const target = byName.get(relationship.table)
@@ -414,8 +488,32 @@ export function createDiagramEdges(
       const targetColumns = new Set(target.columns.map((column) => column.name))
       const localColumn = relationship.local_columns.find((column) => sourceColumns.has(column))
       const referencedColumn = relationship.referenced_columns.find((column) => targetColumns.has(column))
-      const sourceHandleId = localColumn ? `col:${localColumn}` : undefined
-      const targetHandleId = referencedColumn ? `col:${referencedColumn}` : undefined
+      const sourceRect = nodeRects?.[table.name]
+      const targetRect = nodeRects?.[relationship.table]
+      const selfLoop = table.name === relationship.table
+      const selfLoopRank = selfLoop ? selfRelationships.indexOf(relationship) : -1
+      const otherRects = Object.entries(nodeRects ?? {}).filter(([name]) => name !== table.name).map(([, rect]) => rect)
+      const selfLoopSide = selfLoop && sourceRect
+        ? (otherRects.some((rect) => rect.y < sourceRect.y + sourceRect.height &&
+            rect.y + rect.height > sourceRect.y &&
+            rect.x >= sourceRect.x + sourceRect.width &&
+            rect.x - (sourceRect.x + sourceRect.width) < 100) ? 'left' : 'right')
+        : 'right'
+      const anchorPair = !selfLoop && sourceRect && targetRect ? bestConnectionPair(sourceRect, targetRect) : null
+      const sourceHandleId = selfLoop && localColumn
+        ? selfLoopSide === 'left' ? `self-source-left:col:${localColumn}` : `col:${localColumn}`
+        : anchorPair
+        ? `anchor:${anchorPair.source.side}:${anchorPair.source.index}`
+        : localColumn
+          ? `col:${localColumn}`
+          : undefined
+      const targetHandleId = selfLoop && referencedColumn
+        ? selfLoopSide === 'left' ? `self-target-left:col:${referencedColumn}` : `self-target:col:${referencedColumn}`
+        : anchorPair
+        ? `anchor:${anchorPair.target.side}:${anchorPair.target.index}`
+        : referencedColumn
+          ? `col:${referencedColumn}`
+          : undefined
       const id = [
         'relationship',
         table.name,
@@ -425,6 +523,7 @@ export function createDiagramEdges(
       ].join(':')
       if (seen.has(id)) continue
       seen.add(id)
+      const edgeSelected = selectedEdgeId === id
 
       edges.push({
         id,
@@ -442,10 +541,17 @@ export function createDiagramEdges(
           targetHandleId,
           table: table.name,
           relationship,
+          selfLoop,
+          selfLoopRank,
+          selfLoopCount: selfRelationships.length,
+          selfLoopSide,
           canEdit,
+          selected: edgeSelected,
+          edgeBend: edgeBends[id],
+          onBendChange,
+          onSelectEdge,
           emphasis,
-          muted: selectionActive && emphasis === 'none',
-          onDelete,
+          muted: selectionActive && emphasis === 'none' && !edgeSelected,
         },
       })
     }

@@ -268,14 +268,17 @@
   }
 }
 
-[data-pan-mode="true"] .react-flow__pane,
-[data-pan-mode="true"] .react-flow__node {
+[data-testid="diagram-canvas"] .react-flow__pane {
   cursor: grab;
 }
 
-[data-pan-mode="true"][data-panning="true"] .react-flow__pane,
-[data-pan-mode="true"][data-panning="true"] .react-flow__node,
-[data-pan-mode="true"][data-panning="true"] .diagram-drag-handle {
+[data-testid="diagram-canvas"] .react-flow__node.draggable [data-testid^="diagram-node-"] {
+  cursor: grab;
+}
+
+[data-testid="diagram-canvas"] .react-flow__pane:active,
+[data-testid="diagram-canvas"] .react-flow__node.draggable:active,
+[data-testid="diagram-canvas"] .react-flow__node.dragging [data-testid^="diagram-node-"] {
   cursor: grabbing;
 }
 

@@ -66,7 +66,7 @@ export function WorkspacePage() {
   })
 
   useEffect(() => {
-    if (view === 'diagrama' && selection.type !== 'database') setIsEditorPanelOpen(true)
+    if (view === 'diagrama') setIsEditorPanelOpen(selection.type !== 'database')
   }, [view, selection])
 
   useEffect(() => {

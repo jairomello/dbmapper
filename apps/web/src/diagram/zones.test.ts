@@ -3,6 +3,7 @@ import type { DiagramZone } from '../api/types'
 import { sampleDatabase } from '../test/fixtures'
 import {
   addMemberToZone,
+  buildDocumentInput,
   normalizeZoneState,
   removeMemberFromZone,
   returnMembersToPrincipal,
@@ -29,6 +30,45 @@ describe('zones', () => {
 
     expect(state.zones.find((zone) => zone.name === 'Principal')?.members).toContain('pedido')
     expect(state.zones.find((zone) => zone.name === 'Geografia')?.members).toEqual(['pedido'])
+  })
+
+  test('normaliza e monta dobras independentes por zona', () => {
+    const edgeKey = 'relationship:pedido:cliente'
+    const state = normalizeZoneState(
+      {
+        projectId: 'projeto-1',
+        zones: zones(),
+        layouts: [
+          {
+            zoneName: 'Principal',
+            positions: {},
+            edgeBends: { [edgeKey]: { axis: 'x', coordinate: 240 } },
+            viewport: { x: 0, y: 0 },
+            zoom: 1,
+            updatedAt: null,
+            updatedBy: null,
+          },
+          {
+            zoneName: 'Geografia',
+            positions: {},
+            edgeBends: { [edgeKey]: { axis: 'y', coordinate: 510 } },
+            viewport: { x: 0, y: 0 },
+            zoom: 1,
+            updatedAt: null,
+            updatedBy: null,
+          },
+        ],
+      },
+      sampleDatabase(),
+    )
+    const saved = buildDocumentInput(state.zones, state.layouts)
+
+    expect(state.layouts.Principal.edgeBends).toEqual({ [edgeKey]: { axis: 'x', coordinate: 240 } })
+    expect(state.layouts.Geografia.edgeBends).toEqual({ [edgeKey]: { axis: 'y', coordinate: 510 } })
+    expect(saved.layouts.map((layout) => layout.edgeBends)).toEqual([
+      { [edgeKey]: { axis: 'x', coordinate: 240 } },
+      { [edgeKey]: { axis: 'y', coordinate: 510 } },
+    ])
   })
 
   test('adiciona a uma zona mantendo as demais associações', () => {

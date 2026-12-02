@@ -151,6 +151,7 @@ interface PersistedDiagramLayout {
   layouts: Array<{
     zoneName: string
     positions: Record<string, { x: number; y: number }>
+    edgeBends?: Record<string, { axis: 'x' | 'y'; coordinate: number }>
     zoom: number
     viewport: { x: number; y: number }
   }>
@@ -279,16 +280,16 @@ try {
   await usersCard.waitFor()
   await page.waitForTimeout(800)
 
-  const dragHandle = usersCard.locator('.diagram-drag-handle')
-  const handleBox = await dragHandle.boundingBox()
-  if (!handleBox) throw new Error('A alça de arraste do diagrama não está visível.')
+  const dragSurface = usersCard.getByTestId('diagram-column-users-id')
+  const cardBox = await dragSurface.boundingBox()
+  if (!cardBox) throw new Error('O corpo do card users não está visível para arraste.')
 
   const layoutSaved = page.waitForResponse(
     (response) => response.request().method() === 'PUT' && response.url().includes('/diagram'),
     { timeout: 15000 },
   )
-  const startX = handleBox.x + handleBox.width / 2
-  const startY = handleBox.y + handleBox.height / 2
+  const startX = cardBox.x + cardBox.width / 2
+  const startY = cardBox.y + cardBox.height / 2
   await page.mouse.move(startX, startY)
   await page.mouse.down()
   await page.mouse.move(startX + 160, startY + 100, { steps: 12 })
@@ -300,6 +301,45 @@ try {
 
   const projectId = new URL(page.url()).pathname.split('/').pop()
   if (!projectId) throw new Error('Não foi possível identificar o projeto no diagrama.')
+
+  const beforePan = await readPersistedDiagram(page, projectId)
+  const beforePanLayout = beforePan.layouts.find((layout) => layout.zoneName === 'Principal') ?? beforePan.layouts[0]
+  if (!beforePanLayout) throw new Error('O layout salvo não contém zona para validar o pan.')
+  const canvasBox = await page.getByTestId('diagram-canvas').boundingBox()
+  if (!canvasBox) throw new Error('O canvas não está visível para validar o pan pelo fundo.')
+  const panStart = await page.evaluate((box) => {
+    const candidates = [
+      { x: box.x + box.width * 0.9, y: box.y + box.height * 0.82 },
+      { x: box.x + box.width * 0.88, y: box.y + box.height * 0.18 },
+      { x: box.x + box.width * 0.12, y: box.y + box.height * 0.82 },
+    ]
+    const nodes = [...document.querySelectorAll<HTMLElement>('.react-flow__node')]
+    return candidates.find((point) =>
+      nodes.every((node) => {
+        const rect = node.getBoundingClientRect()
+        return point.x < rect.left - 24 || point.x > rect.right + 24 || point.y < rect.top - 24 || point.y > rect.bottom + 24
+      }),
+    ) ?? null
+  }, canvasBox)
+  if (!panStart) throw new Error('Não foi encontrado um ponto vazio do canvas para testar pan.')
+  const panSaved = waitForDiagramSave(page)
+  await page.mouse.move(panStart.x, panStart.y)
+  await page.mouse.down()
+  await page.mouse.move(panStart.x + 90, panStart.y + 100, { steps: 8 })
+  await page.mouse.up()
+  await panSaved
+  const pannedLayout = await readPersistedDiagram(page, projectId)
+  const pannedZone = pannedLayout.layouts.find((layout) => layout.zoneName === 'Principal') ?? pannedLayout.layouts[0]
+  if (
+    !pannedZone ||
+    (Math.abs(pannedZone.viewport.x - beforePanLayout.viewport.x) < 20 &&
+      Math.abs(pannedZone.viewport.y - beforePanLayout.viewport.y) < 20)
+  ) {
+    throw new Error('Arrastar o fundo não alterou/persistiu o pan do viewport.')
+  }
+  const fitAfterPan = waitForDiagramSave(page)
+  await page.getByTestId('diagram-fit-view').click()
+  await fitAfterPan
 
   const savedLayout = await page.evaluate(async (id) => {
     const response = await fetch(`/api/projects/${id}/diagram`)
@@ -416,8 +456,13 @@ try {
   await page.getByTestId('diagram-column-nova_tabela-id').waitFor()
 
   await page.getByTestId('diagram-relationship-mode').click()
-  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').click()
-  await page.getByLabel('Escolher tabela users para relacionamento').click()
+  await page.getByLabel('Escolher tabela users para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
+  await page.getByText('Destino users. Clique na tabela de origem.').waitFor()
+  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
 
   const relationshipDialog = page.getByRole('dialog', { name: 'Novo relacionamento' })
   await relationshipDialog.waitFor()
@@ -434,6 +479,99 @@ try {
   await relationshipDialog.getByRole('button', { name: 'Criar relacionamento' }).click()
   await createRelationship
   await page.getByTestId('diagram-column-nova_tabela-users_id').waitFor()
+
+  const relationshipGeometry = await page.evaluate(() => {
+    const edge = document.querySelector<SVGPathElement>('.react-flow__edge-path')
+    const source = document.querySelector<HTMLElement>('[data-testid="diagram-node-nova_tabela"]')
+    const target = document.querySelector<HTMLElement>('[data-testid="diagram-node-users"]')
+    if (!edge || !source || !target) return null
+    const edgeRect = edge.getBoundingClientRect()
+    const sourceRect = source.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    return {
+      left: edgeRect.left,
+      right: edgeRect.right,
+      top: edgeRect.top,
+      bottom: edgeRect.bottom,
+      minLeft: Math.min(sourceRect.left, targetRect.left),
+      maxRight: Math.max(sourceRect.right, targetRect.right),
+      minTop: Math.min(sourceRect.top, targetRect.top),
+      maxBottom: Math.max(sourceRect.bottom, targetRect.bottom),
+    }
+  })
+  if (!relationshipGeometry) throw new Error('A aresta do relacionamento não foi renderizada.')
+  if (
+    relationshipGeometry.left < relationshipGeometry.minLeft - 300 ||
+    relationshipGeometry.right > relationshipGeometry.maxRight + 300 ||
+    relationshipGeometry.top < relationshipGeometry.minTop - 300 ||
+    relationshipGeometry.bottom > relationshipGeometry.maxBottom + 300
+  ) {
+    throw new Error(`A aresta do relacionamento ficou fora da área das tabelas: ${JSON.stringify(relationshipGeometry)}.`)
+  }
+  const fkToggle = page.getByTestId('diagram-foreign-toggle-nova_tabela')
+  await fkToggle.waitFor()
+  if ((await fkToggle.getAttribute('aria-expanded')) !== 'false') {
+    throw new Error('A seção Chaves estrangeiras não iniciou recolhida.')
+  }
+  await fkToggle.click()
+  await page.getByText(/users \(users_id\)/).waitFor()
+
+  const assertRelationshipAttached = async () => {
+    const attached = await page.evaluate(() => {
+      const edge = document.querySelector<SVGPathElement>('.react-flow__edge-path')
+      const source = document.querySelector<HTMLElement>('[data-testid="diagram-node-nova_tabela"]')
+      const target = document.querySelector<HTMLElement>('[data-testid="diagram-node-users"]')
+      if (!edge || !source || !target || !edge.getScreenCTM()) return null
+      const matrix = edge.getScreenCTM()
+      if (!matrix) return null
+      const length = edge.getTotalLength()
+      const toScreen = (point: DOMPoint) => {
+        const svgPoint = edge.ownerSVGElement?.createSVGPoint()
+        if (!svgPoint) return null
+        svgPoint.x = point.x
+        svgPoint.y = point.y
+        return svgPoint.matrixTransform(matrix)
+      }
+      const first = toScreen(edge.getPointAtLength(0))
+      const last = toScreen(edge.getPointAtLength(length))
+      if (!first || !last) return null
+      const distanceToBorder = (point: { x: number; y: number }, element: Element) => {
+        const rect = element.getBoundingClientRect()
+        const withinX = point.x >= rect.left - 2 && point.x <= rect.right + 2
+        const withinY = point.y >= rect.top - 2 && point.y <= rect.bottom + 2
+        const distances = []
+        if (withinX) distances.push(Math.abs(point.y - rect.top), Math.abs(point.y - rect.bottom))
+        if (withinY) distances.push(Math.abs(point.x - rect.left), Math.abs(point.x - rect.right))
+        return distances.length ? Math.min(...distances) : Number.POSITIVE_INFINITY
+      }
+      return {
+        sourceDistance: distanceToBorder(first, source),
+        targetDistance: distanceToBorder(last, target),
+      }
+    })
+    if (!attached || attached.sourceDistance > 10 || attached.targetDistance > 10) {
+      throw new Error(`A aresta se soltou dos pontos do card: ${JSON.stringify(attached)}.`)
+    }
+  }
+  await assertRelationshipAttached()
+  await page.getByTestId('diagram-node-nova_tabela').click()
+  const resizeHandle = page.locator('.react-flow__resize-control.handle.bottom.right').last()
+  await resizeHandle.waitFor()
+  const resizeBox = await resizeHandle.boundingBox()
+  if (!resizeBox) throw new Error('Handle de redimensionamento não está visível.')
+  await page.mouse.move(resizeBox.x + resizeBox.width / 2, resizeBox.y + resizeBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(resizeBox.x + 160, resizeBox.y + 220, { steps: 10 })
+  await page.mouse.up()
+  await assertRelationshipAttached()
+  const resizedHeader = page.getByTestId('diagram-node-nova_tabela').locator('.diagram-drag-handle')
+  const resizedHeaderBox = await resizedHeader.boundingBox()
+  if (!resizedHeaderBox) throw new Error('Cabeçalho da tabela redimensionada não está visível.')
+  await page.mouse.move(resizedHeaderBox.x + 40, resizedHeaderBox.y + 18)
+  await page.mouse.down()
+  await page.mouse.move(resizedHeaderBox.x + 100, resizedHeaderBox.y + 78, { steps: 8 })
+  await page.mouse.up()
+  await assertRelationshipAttached()
 
   const afterRelationship = persistedTable(await readPersistedProject(page, projectId), 'nova_tabela')
   const autoColumn = afterRelationship.columns.find((column) => column.name === 'users_id')
@@ -538,6 +676,54 @@ try {
     () =>
       document.querySelector('[data-testid="diagram-zone-tab-Principal"]')?.getAttribute('aria-selected') === 'true',
   )
+  await page.getByTestId('diagram-node-users').waitFor()
+
+  const offboardingSave = waitForDiagramSave(page)
+  await page.getByTestId('diagram-zone-add').click()
+  await page.getByLabel('Nome da zona').fill('Offboarding')
+  await page.getByTestId('diagram-zone-create').click()
+  await page.getByTestId('diagram-zone-tab-Offboarding').waitFor()
+  await offboardingSave
+
+  const offboardingModelSave = waitForModelSave(page)
+  const offboardingLayoutSave = waitForDiagramSave(page)
+  await page.getByTestId('diagram-add-table').click()
+  await offboardingModelSave
+  await offboardingLayoutSave
+  const newZoneCard = page.getByTestId('diagram-node-nova_tabela_2')
+  await newZoneCard.waitFor()
+  if ((await page.getByTestId('diagram-zone-tab-Offboarding').getAttribute('aria-selected')) !== 'true') {
+    throw new Error('A criação da tabela trocou a zona ativa.')
+  }
+  await page.keyboard.press('Escape')
+  await page.getByTestId('diagram-editor-panel').waitFor({ state: 'detached' })
+  if ((await newZoneCard.getAttribute('data-active')) !== 'false') {
+    throw new Error('Escape não limpou a seleção da tabela recém-criada.')
+  }
+  await page.getByTestId('diagram-relationship-mode').waitFor()
+  await page.getByTestId('diagram-zoom-in').click()
+
+  await page.getByLabel('Editar tabela nova_tabela_2').click()
+  const tableDialog = page.getByRole('dialog', { name: 'Editar tabela' })
+  await tableDialog.getByLabel('Nome da tabela').fill('offboarding_novo')
+  const renameSave = waitForModelSave(page)
+  await tableDialog.getByRole('button', { name: 'Salvar tabela' }).click()
+  await renameSave
+  await page.getByTestId('diagram-node-offboarding_novo').waitFor()
+
+  const movedLayoutSave = waitForDiagramSave(page)
+  const newHeader = page.getByTestId('diagram-node-offboarding_novo').locator('.diagram-drag-handle')
+  const newHeaderBox = await newHeader.boundingBox()
+  if (!newHeaderBox) throw new Error('Cabeçalho da nova tabela não está visível para arraste.')
+  await page.mouse.move(newHeaderBox.x + newHeaderBox.width / 2, newHeaderBox.y + newHeaderBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(newHeaderBox.x + newHeaderBox.width / 2 + 100, newHeaderBox.y + newHeaderBox.height / 2 + 80, {
+    steps: 8,
+  })
+  await page.mouse.up()
+  await movedLayoutSave
+  await page.getByTestId('diagram-zone-tab-Principal').click()
+  await page.getByTestId('table-row-users').click()
   await page.getByTestId('diagram-node-users').waitFor()
 
   let exportWrites = 0
@@ -691,14 +877,64 @@ try {
   await page.waitForTimeout(800)
 
   await page.getByTestId('diagram-relationship-mode').click()
-  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').click()
-  await page.getByLabel('Escolher tabela users para relacionamento').click()
+  await page.getByLabel('Escolher tabela users para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
+  await page.getByText('Destino users. Clique na tabela de origem.').waitFor()
+  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
   const emphasisRelationshipDialog = page.getByRole('dialog', { name: 'Novo relacionamento' })
   await emphasisRelationshipDialog.waitFor()
   const emphasisRelationshipSave = waitForModelSave(page)
   await emphasisRelationshipDialog.getByRole('button', { name: 'Criar relacionamento' }).click()
   await emphasisRelationshipSave
-  await page.getByTestId('diagram-column-nova_tabela-users_id').waitFor()
+  await page.waitForTimeout(700)
+
+  const edgePath = page.locator('.react-flow__edge-path').first()
+  const edgeHit = page.locator('[data-testid^="diagram-edge-hit-"]').first()
+  const selectEdge = async () => {
+    await edgeHit.focus()
+    await page.keyboard.press('Enter')
+  }
+  await selectEdge()
+  const bendHandle = page.getByTestId(/^diagram-edge-bend-/)
+  await bendHandle.waitFor()
+  const handleBox = await bendHandle.boundingBox()
+  if (!handleBox) throw new Error('A alça de ajuste da relação não está visível.')
+  await page.waitForTimeout(650)
+  const bendLayoutSave = waitForDiagramSave(page)
+  await bendHandle.dispatchEvent('pointerdown', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    buttons: 1,
+    clientX: handleBox.x + handleBox.width / 2,
+    clientY: handleBox.y + handleBox.height / 2,
+  })
+  await bendHandle.dispatchEvent('pointermove', {
+    pointerId: 1,
+    pointerType: 'mouse',
+    buttons: 1,
+    clientX: handleBox.x + 90,
+    clientY: handleBox.y + 45,
+  })
+  await bendHandle.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'mouse', buttons: 0 })
+  await bendLayoutSave
+  const savedBendLayout = await readPersistedDiagram(page, projectId)
+  const savedBends = savedBendLayout.layouts.find((layout) => layout.zoneName === 'Principal')?.edgeBends ?? {}
+  if (Object.keys(savedBends).length === 0) {
+    throw new Error('O ajuste da dobra não foi persistido no layout da zona.')
+  }
+  const pathBeforeReload = await edgePath.getAttribute('d')
+  await page.reload()
+  await page.getByTestId('table-row-nova_tabela').waitFor()
+  await page.getByTestId('view-diagram').click()
+  await page.getByTestId('diagram-node-nova_tabela').waitFor()
+  const reloadedPath = page.locator('.react-flow__edge-path').first()
+  await reloadedPath.waitFor()
+  if ((await reloadedPath.getAttribute('d')) !== pathBeforeReload) {
+    throw new Error('A dobra ajustada não foi restaurada depois de recarregar o diagrama.')
+  }
   await page.waitForTimeout(700)
 
   await page.getByTestId('table-row-nova_tabela').click()
@@ -938,11 +1174,6 @@ try {
         throw new Error(`O VIEWER viu o controle de edição ${testId}.`)
       }
     }
-    for (const testId of ['diagram-tool-select', 'diagram-tool-move']) {
-      if ((await viewerPage.getByTestId(testId).count()) !== 0) {
-        throw new Error(`O VIEWER viu o modo de ferramenta de edição ${testId}.`)
-      }
-    }
     for (const testId of [
       'diagram-zoom-in',
       'diagram-zoom-out',
@@ -956,8 +1187,69 @@ try {
     await viewerContext.close()
   }
 
+  await page.goto(`http://localhost:${webPort}/project/${projectId}`)
+  await page.getByTestId('table-row-nova_tabela').waitFor()
+  await page.getByTestId('view-diagram').click()
+  await page.getByTestId('diagram-node-nova_tabela').waitFor()
+  const deleteHit = page.locator('[data-testid^="diagram-edge-hit-"]').first()
+  await deleteHit.focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Delete')
+  const deleteRelationshipDialog = page.getByRole('dialog', { name: 'Excluir relacionamento' })
+  await deleteRelationshipDialog.waitFor()
+  const deleteRelationshipSave = waitForModelSave(page)
+  await deleteRelationshipDialog.getByRole('button', { name: 'Excluir' }).click()
+  await deleteRelationshipSave
+  const afterKeyboardDelete = persistedTable(await readPersistedProject(page, projectId), 'nova_tabela')
+  if (afterKeyboardDelete.relationships.parents.length > 0) {
+    throw new Error('Delete não removeu o relacionamento selecionado na aresta.')
+  }
+
+  await page.getByTestId('diagram-relationship-mode').click()
+  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
+  await page.getByText('Destino nova_tabela. Clique na tabela de origem.').waitFor()
+  await page.getByLabel('Escolher tabela nova_tabela para relacionamento').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
+  const selfDialog = page.getByRole('dialog', { name: 'Novo relacionamento' })
+  await selfDialog.waitFor()
+  const selfFk = selfDialog.getByLabel('Nome da coluna estrangeira')
+  await selfFk.fill('gestor_id')
+  const selfCreate = waitForModelSave(page)
+  await selfDialog.getByRole('button', { name: 'Criar relacionamento' }).click()
+  await selfCreate
+  await page.getByTestId('diagram-column-nova_tabela-gestor_id').waitFor()
+  const selfEdgeHit = page.locator('[data-testid^="diagram-edge-hit-relationship:nova_tabela:nova_tabela"]')
+  await selfEdgeHit.waitFor()
+  await selfEdgeHit.focus()
+  await page.keyboard.press('Enter')
+  const selfBend = page.locator('[data-testid^="diagram-edge-bend-relationship:nova_tabela:nova_tabela"]')
+  await selfBend.waitFor()
+  const selfBendBox = await selfBend.boundingBox()
+  if (!selfBendBox) throw new Error('Alça do auto-relacionamento não está visível.')
+  await page.mouse.move(selfBendBox.x + selfBendBox.width / 2, selfBendBox.y + selfBendBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(selfBendBox.x + 80, selfBendBox.y + 24, { steps: 4 })
+  await page.mouse.up()
+  const persistedSelf = persistedTable(await readPersistedProject(page, projectId), 'nova_tabela')
+  if (!persistedSelf.relationships.parents.some((rel) => rel.table === 'nova_tabela' && rel.local_columns.includes('gestor_id'))) {
+    throw new Error('O auto-relacionamento não foi persistido.')
+  }
+  const deleteSelf = waitForModelSave(page)
+  await page.keyboard.press('Delete')
+  const selfDeleteDialog = page.getByRole('dialog', { name: 'Excluir relacionamento' })
+  await selfDeleteDialog.waitFor()
+  await selfDeleteDialog.getByRole('button', { name: 'Excluir' }).click()
+  await deleteSelf
+  const afterSelfDelete = persistedTable(await readPersistedProject(page, projectId), 'nova_tabela')
+  if (afterSelfDelete.relationships.parents.some((rel) => rel.table === 'nova_tabela')) {
+    throw new Error('A exclusão do auto-relacionamento não foi persistida.')
+  }
+
   console.log(
-    'E2E smoke ok: login, projeto via SQL, descrição, aprovação, agente (fake, projeto e tabela), diagrama (arraste, zoom e layout persistidos), export JSON, viewer read-only (somente GET), edição no canvas (tabela, relacionamento com FK automática, undo e modelo persistido), zonas da Fase 9 (criar aba, arrastar da árvore, remover sem excluir, localizar por outra zona e export PNG/SVG), DDL da Fase 10 (script completo Postgres, migração após editar tipo de coluna, download .sql e marcar banco como sincronizado) experiência do canvas da Fase 11 (destaque de arestas outgoing/incoming com animação, organização Em estrela num único PUT persistida após reload e VIEWER sem controles de edição) e redesenho do workspace (temas claro/escuro persistidos, foco na vizinhança sem gravar layout e níveis de detalhe).',
+    'E2E smoke ok: login, projeto via SQL, descrição, aprovação, agente (fake, projeto e tabela), diagrama (arraste, zoom e layout persistidos), export JSON, viewer read-only (somente GET), edição no canvas (tabela, relacionamento normal e auto-relacionamento, undo, Escape, navegação e arestas), zonas (criar em zona ativa, arrastar da árvore, remover sem excluir, localizar por outra zona e export PNG/SVG), DDL Postgres/migração e redesenho do workspace (temas, foco na vizinhança e níveis de detalhe).',
   )
 } finally {
   await browser?.close()

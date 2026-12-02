@@ -198,12 +198,18 @@ export interface DiagramPosition {
   height?: number
 }
 
+export interface DiagramEdgeBend {
+  axis: 'x' | 'y'
+  coordinate: number
+}
+
 export const DEFAULT_DIAGRAM_ZONE = 'Principal'
 
 export interface DiagramLayoutRecord {
   projectId: string
   zoneName: string
   positions: Record<string, DiagramPosition>
+  edgeBends: Record<string, DiagramEdgeBend>
   viewportX: number
   viewportY: number
   zoom: number
@@ -214,6 +220,7 @@ export interface DiagramLayoutRecord {
 export interface PutDiagramLayoutInput {
   projectId: string
   positions: Record<string, DiagramPosition>
+  edgeBends?: Record<string, DiagramEdgeBend>
   viewportX: number
   viewportY: number
   zoom: number
@@ -238,6 +245,7 @@ export interface DiagramZoneInput {
 export interface DiagramLayoutInput {
   zoneName: string
   positions: Record<string, DiagramPosition>
+  edgeBends?: Record<string, DiagramEdgeBend>
   viewportX: number
   viewportY: number
   zoom: number

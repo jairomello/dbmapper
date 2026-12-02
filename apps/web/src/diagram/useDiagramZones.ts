@@ -2,7 +2,7 @@ import type { DatabaseModel } from '@dbmapper/domain'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { diagramApi } from '../api/diagram'
-import type { DiagramDocument, DiagramLayoutInput, DiagramPosition, DiagramZone } from '../api/types'
+import type { DiagramDocument, DiagramEdgeBend, DiagramLayoutInput, DiagramPosition, DiagramZone } from '../api/types'
 import { visibleTables } from './layout'
 import {
   addMemberToZone,
@@ -56,6 +56,7 @@ export interface DiagramZones {
   forgetTable: (table: string) => void
   syncDatabase: (database: DatabaseModel) => void
   updatePositions: (positions: Record<string, DiagramPosition>) => void
+  updateEdgeBend: (edgeKey: string, bend: DiagramEdgeBend) => void
   updateViewport: (viewport: DiagramPosition, zoom: number) => void
   applyActiveLayout: (positions: Record<string, DiagramPosition>, viewport: DiagramPosition, zoom: number) => boolean
   scheduleSave: () => void
@@ -382,7 +383,7 @@ export function useDiagramZones({
       if (!canEdit || locked) return false
       const current = stateRef.current
       const zone = current.zones.find((candidate) => candidate.name === name)
-      if (!zone || !zone.members.includes(table)) return false
+      if (!zone?.members.includes(table)) return false
 
       const zones = removeMemberFromZone(current.zones, table, name)
       const layouts = { ...current.layouts }
@@ -449,6 +450,21 @@ export function useDiagramZones({
       const name = activeZoneRef.current
       const layout = current.layouts[name] ?? EMPTY_ZONE_LAYOUT
       commit({ zones: current.zones, layouts: { ...current.layouts, [name]: { ...layout, positions } } })
+      schedule()
+    },
+    [canEdit, locked, commit, schedule],
+  )
+
+  const updateEdgeBend = useCallback(
+    (edgeKey: string, bend: DiagramEdgeBend) => {
+      if (!canEdit || locked) return
+      const current = stateRef.current
+      const name = activeZoneRef.current
+      const layout = current.layouts[name] ?? EMPTY_ZONE_LAYOUT
+      commit({
+        zones: current.zones,
+        layouts: { ...current.layouts, [name]: { ...layout, edgeBends: { ...layout.edgeBends, [edgeKey]: bend } } },
+      })
       schedule()
     },
     [canEdit, locked, commit, schedule],
@@ -545,6 +561,7 @@ export function useDiagramZones({
     forgetTable,
     syncDatabase,
     updatePositions,
+    updateEdgeBend,
     updateViewport,
     applyActiveLayout,
     scheduleSave: schedule,

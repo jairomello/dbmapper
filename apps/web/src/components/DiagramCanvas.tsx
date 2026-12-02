@@ -4,6 +4,7 @@ import {
   BackgroundVariant,
   Controls,
   MiniMap,
+  type EdgeMouseHandler,
   type NodeMouseHandler,
   type OnConnect,
   type OnNodesChange,
@@ -24,7 +25,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { DiagramPosition } from '../api/types'
+import type { DiagramEdgeBend, DiagramPosition } from '../api/types'
 import { adaptiveColumns, layoutGrid, layoutStar, type LayoutRelationship } from '../diagram/auto-layout'
 import { CrowFootEdge } from '../diagram/CrowFootEdge'
 import { CanvasContextMenu, type CanvasMenuItem } from '../diagram/CanvasContextMenu'
@@ -60,7 +61,7 @@ import { RelationshipDialog, type RelationshipDraft } from '../diagram/Relations
 import { TableNode } from '../diagram/TableNode'
 import { type DiagramSaveState, useDiagramEditing } from '../diagram/useDiagramEditing'
 import { type DiagramZones, diagramQueryKey, useDiagramZones } from '../diagram/useDiagramZones'
-import { wheelActionFor } from '../diagram/wheelPan'
+import { wheelActionFor, zoomViewportAtPoint } from '../diagram/wheelPan'
 import { DIAGRAM_TABLE_MIME } from '../diagram/zones'
 import { ZoneTabs } from '../diagram/ZoneTabs'
 import type { Selection } from '../lib/selection'
@@ -98,8 +99,6 @@ type OpenPopover =
   | { kind: 'new-column'; table: string }
 
 type RelationshipMode = 'off' | 'source' | 'target'
-
-type CanvasTool = 'select' | 'move'
 
 type LayoutAlgorithm = 'grid' | 'star'
 
@@ -156,69 +155,36 @@ function DiagramCanvasInner({
   const [query, setQuery] = useState('')
   const [menu, setMenu] = useState<CanvasMenu | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
+  const [selectedEdge, setSelectedEdge] = useState<{
+    id: string
+    table: string
+    relationship: RelationshipModel
+  } | null>(null)
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
   const [openPopover, setOpenPopover] = useState<OpenPopover | null>(null)
   const [pendingRelationship, setPendingRelationship] = useState<{ source: string; target: string } | null>(null)
   const [relationshipMode, setRelationshipMode] = useState<RelationshipMode>('off')
-  const [relationshipSource, setRelationshipSource] = useState<string | null>(null)
+  const [relationshipTarget, setRelationshipTarget] = useState<string | null>(null)
+  const [showConnectionPoints, setShowConnectionPoints] = useState(false)
   const [exporting, setExporting] = useState<DiagramExportFormat | null>(null)
   const [exportError, setExportError] = useState<string | null>(null)
-  const [tool, setTool] = useState<CanvasTool>('select')
-  const [ctrlDown, setCtrlDown] = useState(false)
-  const [isPanning, setIsPanning] = useState(false)
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
   const [detail, setDetail] = useState<DiagramDetail>('detailed')
   const [manualExpanded, setManualExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const [focusTable, setFocusTable] = useState<string | null>(null)
   const { theme } = useTheme()
   const savedFocusViewportRef = useRef<{ x: number; y: number; zoom: number } | null>(null)
-  const moveMode = tool === 'move'
-  const panMode = moveMode || ctrlDown
-
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const flowAreaRef = useRef<HTMLDivElement | null>(null)
-  const ctrlDownRef = useRef(false)
-  ctrlDownRef.current = ctrlDown
-  const panDragRef = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    origin: { x: number; y: number; zoom: number }
-  } | null>(null)
   const viewportRef = useRef({ x: 0, y: 0, zoom: 1 })
   const flowReadyRef = useRef(false)
   const appliedSavedViewportRef = useRef(false)
   const skipViewportSaveRef = useRef(false)
   const previousZoneRef = useRef(zones.activeZone)
+  const previousSelectionRef = useRef(selection)
 
   const { setViewport, getViewport, setCenter, getNode, fitView, screenToFlowPosition, zoomIn, zoomOut } =
     useReactFlow<DiagramNode, DiagramEdge>()
-
-  useEffect(() => {
-    function isControlKey(event: KeyboardEvent) {
-      return event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight'
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (isControlKey(event)) setCtrlDown(true)
-    }
-    function onKeyUp(event: KeyboardEvent) {
-      if (isControlKey(event)) setCtrlDown(false)
-    }
-    function release() {
-      setCtrlDown(false)
-    }
-
-    window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('keyup', onKeyUp, true)
-    window.addEventListener('blur', release)
-    document.addEventListener('visibilitychange', release)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('keyup', onKeyUp, true)
-      window.removeEventListener('blur', release)
-      document.removeEventListener('visibilitychange', release)
-    }
-  }, [])
 
   useEffect(() => {
     const element = flowAreaRef.current
@@ -249,17 +215,18 @@ function DiagramCanvasInner({
 
       if (action.kind === 'zoom') {
         const rect = area.getBoundingClientRect()
-        const factor = Math.exp(-action.deltaY * WHEEL_ZOOM_SENSITIVITY)
-        const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.zoom * factor))
-        if (zoom === current.zoom) return
         const pointX = event.clientX - rect.left
         const pointY = event.clientY - rect.top
-        const ratio = zoom / current.zoom
-        void setViewport({
-          x: pointX - (pointX - current.x) * ratio,
-          y: pointY - (pointY - current.y) * ratio,
-          zoom,
-        })
+        const next = zoomViewportAtPoint(
+          current,
+          pointX,
+          pointY,
+          action.deltaY,
+          MIN_ZOOM,
+          MAX_ZOOM,
+          WHEEL_ZOOM_SENSITIVITY,
+        )
+        if (next.zoom !== current.zoom) void setViewport(next)
         return
       }
 
@@ -268,68 +235,6 @@ function DiagramCanvasInner({
 
     element.addEventListener('wheel', onWheel, { capture: true, passive: false })
     return () => element.removeEventListener('wheel', onWheel, { capture: true })
-  }, [getViewport, setViewport])
-
-  useEffect(() => {
-    const element = flowAreaRef.current
-    if (!element) return
-    const area = element
-
-    function isInteractive(target: EventTarget | null): boolean {
-      if (!(target instanceof Element)) return false
-      return Boolean(
-        target.closest(
-          'button, a, input, select, textarea, [role="menu"], [role="dialog"], .react-flow__panel, .react-flow__controls, .react-flow__minimap',
-        ),
-      )
-    }
-
-    function finish(event: PointerEvent) {
-      const drag = panDragRef.current
-      if (!drag || event.pointerId !== drag.pointerId) return
-      panDragRef.current = null
-      setIsPanning(false)
-      if (area.hasPointerCapture(event.pointerId)) area.releasePointerCapture(event.pointerId)
-    }
-
-    function onPointerDown(event: PointerEvent) {
-      const withControl = event.ctrlKey || ctrlDownRef.current
-      if (!withControl || event.button !== 0 || isInteractive(event.target)) return
-      if (!ctrlDownRef.current) setCtrlDown(true)
-      setIsPanning(true)
-      panDragRef.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        origin: getViewport(),
-      }
-      area.setPointerCapture(event.pointerId)
-      event.preventDefault()
-      event.stopPropagation()
-    }
-
-    function onPointerMove(event: PointerEvent) {
-      const drag = panDragRef.current
-      if (!drag || event.pointerId !== drag.pointerId) return
-      event.preventDefault()
-      event.stopPropagation()
-      void setViewport({
-        x: drag.origin.x + (event.clientX - drag.startX),
-        y: drag.origin.y + (event.clientY - drag.startY),
-        zoom: drag.origin.zoom,
-      })
-    }
-
-    area.addEventListener('pointerdown', onPointerDown, { capture: true })
-    area.addEventListener('pointermove', onPointerMove, { capture: true })
-    area.addEventListener('pointerup', finish, { capture: true })
-    area.addEventListener('pointercancel', finish, { capture: true })
-    return () => {
-      area.removeEventListener('pointerdown', onPointerDown, { capture: true })
-      area.removeEventListener('pointermove', onPointerMove, { capture: true })
-      area.removeEventListener('pointerup', finish, { capture: true })
-      area.removeEventListener('pointercancel', finish, { capture: true })
-    }
   }, [getViewport, setViewport])
 
   const zoneDatabase = useMemo(() => {
@@ -376,20 +281,7 @@ function DiagramCanvasInner({
     zones.setModelSaving(modelSaving)
   }, [modelSaving, zones.setModelSaving])
 
-  const relationshipKeys = useMemo(() => {
-    const activeMembers = new Set(zones.zones.find((zone) => zone.name === zones.activeZone)?.members ?? [])
-    const zoneByTable = new Map<string, string>()
-    for (const zone of zones.zones) {
-      for (const member of zone.members) {
-        if (activeMembers.has(member)) continue
-        if (!zoneByTable.has(member)) zoneByTable.set(member, zone.name)
-      }
-    }
-    return buildRelationshipKeys(
-      workingDatabase,
-      (table) => (activeMembers.has(table) ? zones.activeZone : (zoneByTable.get(table) ?? null)),
-    )
-  }, [workingDatabase, zones.zones, zones.activeZone])
+  const relationshipKeys = useMemo(() => buildRelationshipKeys(workingDatabase), [workingDatabase])
 
   const handleNodesChange: OnNodesChange<DiagramNode> = useCallback(
     (changes) => {
@@ -424,6 +316,7 @@ function DiagramCanvasInner({
 
   const handleNodeDragStop: OnNodeDrag<DiagramNode> = useCallback(
     (_event, node) => {
+      setShowConnectionPoints(false)
       if (!effectiveCanEdit) return
       const current = positions[node.id]
       zones.updatePositions({
@@ -434,8 +327,13 @@ function DiagramCanvasInner({
     [effectiveCanEdit, positions, zones],
   )
 
+  const handleNodeDragStart: OnNodeDrag<DiagramNode> = useCallback(() => {
+    setShowConnectionPoints(true)
+  }, [])
+
   const handleNodeResize = useCallback(
     (table: string, width: number, height: number) => {
+      setShowConnectionPoints(true)
       if (!effectiveCanEdit) return
       const current = positions[table]
       if (!current) return
@@ -446,6 +344,10 @@ function DiagramCanvasInner({
     },
     [effectiveCanEdit, positions, zones],
   )
+
+  const handleNodeResizeEnd = useCallback(() => {
+    setShowConnectionPoints(false)
+  }, [])
 
   const handleMoveEnd: OnMoveEnd = useCallback(
     (_event, viewport) => {
@@ -515,6 +417,7 @@ function DiagramCanvasInner({
   useEffect(() => {
     if (previousZoneRef.current === zones.activeZone) return
     previousZoneRef.current = zones.activeZone
+    setSelectedEdge(null)
     if (!flowReadyRef.current) return
     skipViewportSaveRef.current = true
     if (zones.activeLayout.updatedAt !== null) {
@@ -534,7 +437,10 @@ function DiagramCanvasInner({
   }, [zones.activeZone, zones.activeLayout, setViewport, fitView])
 
   useEffect(() => {
-    if (!flowReadyRef.current || selection.type === 'database') return
+    if (!flowReadyRef.current) return
+    if (previousSelectionRef.current === selection) return
+    previousSelectionRef.current = selection
+    if (selection.type === 'database') return
     const memberships = zones.zonesOf(selection.table)
     if (memberships.length === 0) return
     if (!memberships.includes(zones.activeZone)) {
@@ -558,14 +464,14 @@ function DiagramCanvasInner({
       const command = createTableCommand(workingDatabase)
       const table = (command.params as TableCreateParams).table.name
       if (!editor.execute(command)) return
-      zones.addTableToPrincipal(table, position)
+      zones.addTableToActiveZone(table, position)
       onSelect({ type: 'table', table })
     },
-    [effectiveCanEdit, workingDatabase, editor, zones, onSelect],
+    [effectiveCanEdit, workingDatabase, editor, zones.addTableToActiveZone, onSelect],
   )
 
   const addTableAtViewportCenter = useCallback(() => {
-    const rect = wrapperRef.current?.getBoundingClientRect()
+    const rect = flowAreaRef.current?.getBoundingClientRect()
     const x = rect ? rect.left + rect.width / 2 : 200
     const y = rect ? rect.top + rect.height / 2 : 200
     addTableAt(screenToFlowPosition({ x, y }))
@@ -594,6 +500,7 @@ function DiagramCanvasInner({
       }
     } else {
       editor.execute(deleteRelationshipCommand(workingDatabase, pendingDelete.table, pendingDelete.relationship))
+      setSelectedEdge(null)
     }
     setPendingDelete(null)
   }, [pendingDelete, workingDatabase, editor, selection, onSelect, zones])
@@ -633,38 +540,59 @@ function DiagramCanvasInner({
 
   const handlePickTable = useCallback(
     (table: string) => {
-      if (relationshipMode === 'source') {
-        setRelationshipSource(table)
-        setRelationshipMode('target')
+      if (relationshipMode === 'target') {
+        setRelationshipTarget(table)
+        setRelationshipMode('source')
         return
       }
-      if (relationshipMode === 'target' && relationshipSource) {
-        if (table !== relationshipSource) {
-          setPendingRelationship({ source: relationshipSource, target: table })
-        }
+      if (relationshipMode === 'source' && relationshipTarget) {
+        setPendingRelationship({ source: table, target: relationshipTarget })
         setRelationshipMode('off')
-        setRelationshipSource(null)
+        setRelationshipTarget(null)
       }
     },
-    [relationshipMode, relationshipSource],
+    [relationshipMode, relationshipTarget],
   )
 
   function toggleRelationshipMode() {
     if (relationshipMode === 'off') {
-      setRelationshipMode('source')
-      setRelationshipSource(null)
+      setRelationshipMode('target')
+      setRelationshipTarget(null)
     } else {
       setRelationshipMode('off')
-      setRelationshipSource(null)
+      setRelationshipTarget(null)
     }
   }
 
   const selectFromCanvas = useCallback(
     (next: Selection) => {
-      if (panMode) return
+      setSelectedEdge(null)
       onSelect(next)
     },
-    [panMode, onSelect],
+    [onSelect],
+  )
+
+  const handleEdgeClick: EdgeMouseHandler<DiagramEdge> = useCallback((_event, edge) => {
+    const table = edge.data?.table
+    const relationship = edge.data?.relationship
+    if (table && relationship) setSelectedEdge({ id: edge.id, table, relationship })
+  }, [])
+
+  const handleBendChange = useCallback(
+    (edgeKey: string, axis: 'x' | 'y', clientX: number, clientY: number) => {
+      if (!effectiveCanEdit) return
+      const point = screenToFlowPosition({ x: clientX, y: clientY })
+      const bend: DiagramEdgeBend = { axis, coordinate: axis === 'x' ? point.x : point.y }
+      zones.updateEdgeBend(edgeKey, bend)
+    },
+    [effectiveCanEdit, screenToFlowPosition, zones.updateEdgeBend],
+  )
+
+  const handleSelectEdge = useCallback(
+    (id: string, table: string, relationship: RelationshipModel) => {
+      setSelectedEdge({ id, table, relationship })
+    },
+    [],
   )
 
   const activeRelationships = useMemo<LayoutRelationship[]>(() => {
@@ -727,6 +655,47 @@ function DiagramCanvasInner({
   }, [setViewport])
 
   useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const editingText =
+        event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')
+      if (event.key === 'Delete' && canEditNow && selectedEdge && !editingText) {
+        event.preventDefault()
+        setPendingDelete({
+          kind: 'relationship',
+          table: selectedEdge.table,
+          relationship: selectedEdge.relationship,
+        })
+        return
+      }
+      if (
+        (event.key === 'Delete' || event.key === 'Backspace') &&
+        effectiveCanEdit &&
+        selection.type === 'table' &&
+        !editingText
+      ) {
+        event.preventDefault()
+        setPendingDelete({ kind: 'table', table: selection.table })
+        return
+      }
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setMenu(null)
+      setPendingDelete(null)
+      setPendingRemove(null)
+      setOpenPopover(null)
+      setPendingRelationship(null)
+      setRelationshipMode('off')
+      setRelationshipTarget(null)
+      setLayoutMenuOpen(false)
+      if (focusTable) exitFocus()
+      onSelect({ type: 'database' })
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [canEditNow, effectiveCanEdit, exitFocus, focusTable, onSelect, selection, selectedEdge])
+
+  useEffect(() => {
     if (!focusTable) return
     skipViewportSaveRef.current = true
     const fit = setTimeout(() => {
@@ -761,13 +730,13 @@ function DiagramCanvasInner({
         selection,
         matches,
         query,
-        draggable: effectiveCanEdit && !panMode && !focusNames,
+        draggable: effectiveCanEdit && !focusNames,
         keys: relationshipKeys,
         detail,
         expandedTables,
         onSelect: selectFromCanvas,
         canEdit: canEditNow,
-        relationshipMode: relationshipMode !== 'off' && !panMode,
+        relationshipMode: relationshipMode !== 'off',
         onPickTable: handlePickTable,
         onAddColumn: (table) => setOpenPopover({ kind: 'new-column', table }),
         onEditTable: (table) => setOpenPopover({ kind: 'table', table }),
@@ -775,6 +744,8 @@ function DiagramCanvasInner({
         onDeleteColumn: (table, column) => setPendingDelete({ kind: 'column', table, column }),
         onDeleteRelationship: requestDeleteRelationship,
         onResize: handleNodeResize,
+        onResizeEnd: handleNodeResizeEnd,
+        showConnectionPoints,
         onExpand: (table) => setManualExpanded((current) => new Set(current).add(table)),
       }),
     [
@@ -784,27 +755,56 @@ function DiagramCanvasInner({
       matches,
       query,
       effectiveCanEdit,
-      panMode,
       selectFromCanvas,
       relationshipMode,
       handlePickTable,
       requestDeleteRelationship,
       relationshipKeys,
       handleNodeResize,
+      handleNodeResizeEnd,
+      showConnectionPoints,
       detail,
       expandedTables,
       focusNames,
       canEditNow,
     ],
   )
+  const nodeRects = useMemo(
+    () =>
+      Object.fromEntries(
+        nodes.map((node) => [
+          node.id,
+          {
+            x: node.position.x,
+            y: node.position.y,
+            width: node.width ?? DIAGRAM_NODE_WIDTH,
+            height: node.height ?? 0,
+          },
+        ]),
+      ),
+    [nodes],
+  )
   const edges = useMemo(
     () =>
       createDiagramEdges(viewDatabase, {
         canEdit: canEditNow,
         selectedTable,
-        onDelete: requestDeleteRelationship,
+        selectedEdgeId: selectedEdge?.id,
+        edgeBends: zones.activeLayout.edgeBends,
+        nodeRects,
+        onBendChange: handleBendChange,
+        onSelectEdge: handleSelectEdge,
       }),
-    [viewDatabase, canEditNow, selectedTable, requestDeleteRelationship],
+    [
+      viewDatabase,
+      canEditNow,
+      selectedTable,
+      selectedEdge?.id,
+      zones.activeLayout.edgeBends,
+      nodeRects,
+      handleBendChange,
+      handleSelectEdge,
+    ],
   )
 
   const layoutStatus = !canEdit
@@ -917,9 +917,7 @@ function DiagramCanvasInner({
   return (
     <div
       ref={wrapperRef}
-      className={`flex h-full w-full flex-col ${panMode ? 'select-none' : ''}`}
-      data-pan-mode={panMode ? 'true' : undefined}
-      data-panning={isPanning ? 'true' : undefined}
+      className="flex h-full w-full flex-col"
       data-testid="diagram-canvas"
       role="application"
       aria-label="Área do diagrama"
@@ -946,19 +944,31 @@ function DiagramCanvasInner({
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           onNodesChange={handleNodesChange}
+          onNodeClick={(_event, node) => {
+            if (relationshipMode !== 'off') {
+              handlePickTable(node.id)
+              return
+            }
+            selectFromCanvas({ type: 'table', table: node.id })
+          }}
+          onNodeDragStart={handleNodeDragStart}
           onNodeDragStop={handleNodeDragStop}
           onMoveEnd={handleMoveEnd}
           onInit={handleInit}
           onConnect={handleConnect}
           onNodeContextMenu={handleNodeContextMenu}
-          onPaneClick={() => onSelect({ type: 'database' })}
+          onPaneClick={() => {
+            setSelectedEdge(null)
+            onSelect({ type: 'database' })
+          }}
+          onEdgeClick={handleEdgeClick}
           onPaneContextMenu={handlePaneContextMenu}
           zoomOnScroll={false}
           zoomActivationKeyCode={null}
-          nodesDraggable={canEditNow && !panMode}
-          nodesConnectable={canEditNow && !panMode}
-          panOnDrag={moveMode || !canEditNow}
-          elementsSelectable={false}
+          nodesDraggable={canEditNow}
+          nodesConnectable={canEditNow}
+          panOnDrag
+          elementsSelectable
           edgesFocusable={false}
           deleteKeyCode={null}
           minZoom={MIN_ZOOM}
@@ -1028,9 +1038,9 @@ function DiagramCanvasInner({
                 className="rounded-lg border border-accent/40 bg-accent-soft px-2 py-1.5 text-[11px] text-accent"
                 role="status"
               >
-                {relationshipMode === 'source'
-                  ? 'Clique na tabela de origem.'
-                  : `Origem ${relationshipSource}. Clique na tabela de destino.`}
+                {relationshipMode === 'target'
+                  ? 'Clique na tabela de destino.'
+                  : `Destino ${relationshipTarget}. Clique na tabela de origem.`}
               </p>
             ) : null}
           </Panel>
@@ -1042,34 +1052,6 @@ function DiagramCanvasInner({
             role="toolbar"
             aria-label="Ferramentas do diagrama"
           >
-            {canEditNow ? (
-              <div className="flex items-center gap-1 rounded-lg bg-surface-2 p-0.5">
-                <button
-                  type="button"
-                  className={`nodrag nopan rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                    !panMode ? 'bg-surface text-accent shadow-sm' : 'text-muted hover:text-ink'
-                  }`}
-                  aria-pressed={!panMode}
-                  onClick={() => setTool('select')}
-                  data-testid="diagram-tool-select"
-                >
-                  Selecionar
-                </button>
-                <button
-                  type="button"
-                  className={`nodrag nopan rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                    panMode ? 'bg-surface text-accent shadow-sm' : 'text-muted hover:text-ink'
-                  }`}
-                  aria-pressed={panMode}
-                  onClick={() => setTool('move')}
-                  title="Mover (segure Ctrl para ativar temporariamente)"
-                  data-testid="diagram-tool-move"
-                >
-                  Mover
-                </button>
-              </div>
-            ) : null}
-
             <div className="flex items-center gap-0.5">
               <button
                 type="button"

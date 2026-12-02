@@ -1,6 +1,7 @@
 import type { DatabaseModel } from '@dbmapper/domain'
 import type {
   DiagramDocument,
+  DiagramEdgeBend,
   DiagramLayoutInput,
   DiagramPosition,
   DiagramZone,
@@ -13,6 +14,7 @@ export const DIAGRAM_TABLE_MIME = 'application/x-dbmapper-table'
 
 export interface ZoneLayoutState {
   positions: Record<string, DiagramPosition>
+  edgeBends: Record<string, DiagramEdgeBend>
   viewport: DiagramPosition
   zoom: number
   updatedAt: string | null
@@ -26,6 +28,7 @@ export interface ZoneState {
 
 export const EMPTY_ZONE_LAYOUT: ZoneLayoutState = {
   positions: {},
+  edgeBends: {},
   viewport: { x: 0, y: 0 },
   zoom: 1,
   updatedAt: null,
@@ -43,6 +46,7 @@ export function normalizeZoneLayout(
   const saved = stored?.positions ?? {}
   return {
     positions: buildZonePositions(members, saved as Record<string, DiagramPosition>),
+    edgeBends: { ...(stored?.edgeBends ?? {}) },
     viewport: stored ? { x: stored.viewport.x, y: stored.viewport.y } : { x: 0, y: 0 },
     zoom: typeof stored?.zoom === 'number' ? stored.zoom : 1,
     updatedAt: stored?.updatedAt ?? null,
@@ -173,6 +177,7 @@ export function buildDocumentInput(zones: readonly DiagramZone[], layouts: Recor
       return {
         zoneName: zone.name,
         positions: { ...layout.positions },
+        edgeBends: { ...layout.edgeBends },
         viewport: { x: layout.viewport.x, y: layout.viewport.y },
         zoom: layout.zoom,
       }

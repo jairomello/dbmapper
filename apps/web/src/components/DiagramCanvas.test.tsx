@@ -162,8 +162,6 @@ function nodeWrapper(table: string): HTMLElement {
 
 function dragTable(table: string, from = { x: 100, y: 100 }, to = { x: 260, y: 220 }) {
   const card = screen.getByTestId(`diagram-node-${table}`)
-  const handle = card.querySelector('.diagram-drag-handle')
-  if (!(handle instanceof HTMLElement)) throw new Error('Alça de arraste não encontrada.')
   const fire = (target: EventTarget, type: string, x: number, y: number) => {
     target.dispatchEvent(
       new MouseEvent(type, {
@@ -177,7 +175,7 @@ function dragTable(table: string, from = { x: 100, y: 100 }, to = { x: 260, y: 2
       }),
     )
   }
-  fire(handle, 'mousedown', from.x, from.y)
+  fire(card, 'mousedown', from.x, from.y)
   fire(window, 'mousemove', (from.x + to.x) / 2, (from.y + to.y) / 2)
   fire(window, 'mousemove', to.x, to.y)
   fire(window, 'mouseup', to.x, to.y)
@@ -318,6 +316,35 @@ describe('DiagramCanvas', () => {
     expect(screen.getByTestId('diagram-save-status').textContent).not.toContain('Salvando...')
   })
 
+  test('mostra pontos de conexão somente durante o arraste da tabela', async () => {
+    stubRect()
+    stubLayout(emptyLayout())
+    renderCanvas()
+
+    const card = await screen.findByTestId('diagram-node-cliente')
+    const point = () => document.querySelector('.react-flow__handle[data-handleid^="anchor:"]')
+    expect(point()?.className).toContain('opacity-0')
+
+    const dispatchMouse = (target: EventTarget, type: string, x: number, y: number) => {
+      target.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+          buttons: type === 'mouseup' ? 0 : 1,
+          view: window,
+        }),
+      )
+    }
+    dispatchMouse(card, 'mousedown', 100, 100)
+    dispatchMouse(window, 'mousemove', 180, 160)
+    await waitFor(() => expect(point()?.className).toContain('opacity-100'))
+    dispatchMouse(window, 'mouseup', 180, 160)
+    await waitFor(() => expect(point()?.className).toContain('opacity-0'))
+  })
+
   test('VIEWER não arrasta nem dispara PUT do layout', async () => {
     stubRect()
     const puts = stubLayout(emptyLayout())
@@ -363,6 +390,9 @@ describe('DiagramCanvas', () => {
     expect(screen.queryByLabelText('Excluir coluna cliente.id')).toBeNull()
     expect(screen.queryByTestId('diagram-relationships-pedido')).toBeNull()
     expect(screen.queryByTestId(/^diagram-edge-delete-/)).toBeNull()
+    const relationshipPath = document.querySelector('[data-testid^="diagram-edge-hit-"]')
+    if (relationshipPath) fireEvent.click(relationshipPath)
+    expect(screen.queryByTestId(/^diagram-edge-bend-/)).toBeNull()
 
     fireEvent.contextMenu(pane(), { clientX: 300, clientY: 220, button: 2 })
     expect(screen.queryByRole('menu')).toBeNull()
@@ -408,6 +438,7 @@ function stubEditing(layout: DiagramLayout = emptyLayout(), options: { holdModel
               body.layouts.map((entry) => ({
                 zoneName: entry.zoneName,
                 positions: entry.positions ?? {},
+                edgeBends: entry.edgeBends ?? {},
                 viewport: entry.viewport ?? { x: 0, y: 0 },
                 zoom: entry.zoom ?? 1,
                 updatedAt: new Date().toISOString(),
@@ -480,8 +511,8 @@ function connectHandles(source: string, target: string) {
 
 function openRelationship(source: string, target: string) {
   fireEvent.click(screen.getByTestId('diagram-relationship-mode'))
-  fireEvent.click(screen.getByLabelText(`Escolher tabela ${source} para relacionamento`))
   fireEvent.click(screen.getByLabelText(`Escolher tabela ${target} para relacionamento`))
+  fireEvent.click(screen.getByLabelText(`Escolher tabela ${source} para relacionamento`))
 }
 
 describe('DiagramCanvas editing', () => {
@@ -536,7 +567,42 @@ describe('DiagramCanvas editing', () => {
 
     await waitFor(() => expect(modelPuts).toHaveLength(1))
     expect(modelPuts[0].tables.map((table) => table.name)).toEqual(['pedido'])
+    expect(tableByNameOrThrow(modelPuts[0], 'pedido').relationships.parents).toHaveLength(0)
     expect(screen.queryByTestId('diagram-node-cliente')).toBeNull()
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(0))
+  })
+
+  test('Delete abre confirmação para a tabela selecionada e cancelar preserva o modelo', async () => {
+    const { modelPuts } = stubEditing()
+    renderWithClient(<CanvasSelectionHarness database={sampleDatabase()} />)
+
+    await screen.findByTestId('diagram-node-cliente')
+    fireEvent.click(screen.getByTestId('diagram-node-cliente'))
+    fireEvent.keyDown(window, { key: 'Delete' })
+
+    const dialog = await screen.findByRole('dialog', { name: 'Excluir tabela' })
+    expect(dialog.textContent).toContain('cliente')
+    expect(modelPuts).toHaveLength(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.getByTestId('diagram-node-cliente')).toBeTruthy()
+    expect(screen.getByTestId('diagram-node-cliente').dataset.active).toBe('true')
+    expect(modelPuts).toHaveLength(0)
+  })
+
+  test('Esc limpa a seleção e fecha o modo temporário do canvas', async () => {
+    stubLayout(emptyLayout())
+    renderWithClient(
+      <CanvasSelectionHarness
+        database={sampleDatabase()}
+        initialSelection={{ type: 'table', table: 'cliente' }}
+      />,
+    )
+
+    expect((await screen.findByTestId('diagram-node-cliente')).dataset.active).toBe('true')
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.getByTestId('diagram-node-cliente').dataset.active).toBe('false'))
+    expect(screen.queryByTestId('diagram-editor-panel')).toBeNull()
   })
 
   test('adiciona coluna, bloqueia nome duplicado e exclui com confirmação', async () => {
@@ -642,6 +708,68 @@ describe('DiagramCanvas editing', () => {
     await waitFor(() => expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(2))
   })
 
+  test('auto-relacionamento confirma nome da FK e salva uma vez', async () => {
+    const { modelPuts } = stubEditing()
+    renderCanvas()
+    await screen.findByTestId('diagram-node-cliente')
+
+    openRelationship('cliente', 'cliente')
+    const dialog = await screen.findByRole('dialog', { name: 'Novo relacionamento' })
+    expect(within(dialog).getByRole('heading', { name: 'Novo auto-relacionamento' })).toBeTruthy()
+    fireEvent.change(within(dialog).getByLabelText('Nome da coluna estrangeira'), {
+      target: { value: 'gestor_id' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Criar relacionamento' }))
+
+    await waitFor(() => expect(modelPuts).toHaveLength(1))
+    const cliente = tableByNameOrThrow(modelPuts[0], 'cliente')
+    expect(cliente.columns.find((column) => column.name === 'gestor_id')?.foreign_key).toBe(true)
+    expect(cliente.relationships.parents).toContainEqual(
+      expect.objectContaining({ table: 'cliente', local_columns: ['gestor_id'], referenced_columns: ['id'] }),
+    )
+  })
+
+  test('auto-relacionamento permanece selecionável e é excluído com confirmação', async () => {
+    const { modelPuts } = stubEditing()
+    renderCanvas()
+    await screen.findByTestId('diagram-node-cliente')
+    openRelationship('cliente', 'cliente')
+    const dialog = await screen.findByRole('dialog', { name: 'Novo relacionamento' })
+    fireEvent.change(within(dialog).getByLabelText('Nome da coluna estrangeira'), {
+      target: { value: 'gestor_id' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Criar relacionamento' }))
+    await waitFor(() => expect(modelPuts).toHaveLength(1))
+
+    const selfEdge = await screen.findByTestId(/^diagram-edge-hit-relationship:cliente:cliente/)
+    fireEvent.click(selfEdge)
+    fireEvent.keyDown(window, { key: 'Delete' })
+    const deleteDialog = await screen.findByRole('dialog', { name: 'Excluir relacionamento' })
+    fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Excluir' }))
+
+    await waitFor(() => expect(modelPuts).toHaveLength(2))
+    expect(tableByNameOrThrow(modelPuts[1], 'cliente').relationships.parents).toHaveLength(0)
+    expect(tableByNameOrThrow(modelPuts[1], 'cliente').columns.map((column) => column.name)).toEqual(['id'])
+  })
+
+  test('modo de clique escolhe destino antes da origem e mantém a direção FK', async () => {
+    const { modelPuts } = stubEditing()
+    renderCanvas()
+
+    await screen.findByTestId('diagram-node-cliente')
+    fireEvent.click(screen.getByTestId('diagram-relationship-mode'))
+    expect(screen.getByText('Clique na tabela de destino.')).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('Escolher tabela cliente para relacionamento'))
+    expect(screen.getByText('Destino cliente. Clique na tabela de origem.')).toBeTruthy()
+    expect(modelPuts).toHaveLength(0)
+
+    fireEvent.click(screen.getByLabelText('Escolher tabela pedido para relacionamento'))
+    const dialog = await screen.findByRole('dialog', { name: 'Novo relacionamento' })
+    expect(within(dialog).getByText(/pedido → cliente/)).toBeTruthy()
+    expect(modelPuts).toHaveLength(0)
+  })
+
   test('arrastar handle→handle abre o diálogo e cancela sem PUT', async () => {
     stubRect()
     const { modelPuts } = stubEditing()
@@ -654,6 +782,28 @@ describe('DiagramCanvas editing', () => {
     expect(within(dialog).getByText(/pedido → cliente/)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
     expect(modelPuts).toHaveLength(0)
+  })
+
+  test('arrastar handle→handle confirma a direção e salva uma vez', async () => {
+    stubRect()
+    const { modelPuts } = stubEditing()
+    renderCanvas()
+
+    await screen.findByTestId('diagram-node-cliente')
+    connectHandles('cliente', 'pedido')
+    const dialog = await screen.findByRole('dialog', { name: 'Novo relacionamento' })
+    expect(within(dialog).getByText(/cliente → pedido/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Criar relacionamento' }))
+
+    await waitFor(() => expect(modelPuts).toHaveLength(1))
+    const cliente = tableByNameOrThrow(modelPuts[0], 'cliente')
+    expect(cliente.columns.map((column) => column.name)).toContain('pedido_id')
+    expect(cliente.relationships.parents[0]).toMatchObject({
+      table: 'pedido',
+      local_columns: ['pedido_id'],
+      referenced_columns: ['id'],
+    })
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__edge')).toHaveLength(2))
   })
 
   test('relacionamento reutiliza a coluna existente sem criar duplicata', async () => {
@@ -693,12 +843,27 @@ describe('DiagramCanvas editing', () => {
   })
 
   test('exclui relacionamento pela aresta e pela FK do card', async () => {
-    const { modelPuts } = stubEditing()
+    const { modelPuts, layoutPuts } = stubEditing()
     renderCanvas()
 
     await screen.findByTestId('diagram-node-cliente')
-    const edgeButton = await screen.findByTestId(/^diagram-edge-delete-/)
-    fireEvent.click(edgeButton)
+    const edge = document.querySelector('[data-testid^="diagram-edge-hit-"]')
+    expect(edge).not.toBeNull()
+    fireEvent.click(edge!)
+    const bendHandle = await screen.findByTestId(/^diagram-edge-bend-/)
+    expect(screen.queryByTestId(/^diagram-edge-delete-/)).toBeNull()
+    fireEvent.pointerDown(bendHandle, { pointerId: 1, buttons: 1 })
+    fireEvent.pointerMove(bendHandle, { pointerId: 1, clientX: 345, clientY: 250, buttons: 1 })
+    await waitFor(() => expect(layoutPuts.length).toBeGreaterThan(0), { timeout: 1500 })
+    const savedBends = layoutPuts[layoutPuts.length - 1]?.layouts[0]?.edgeBends ?? {}
+    expect(Object.keys(savedBends).length).toBe(1)
+    expect(Object.values(savedBends)[0].coordinate).toEqual(expect.any(Number))
+    fireEvent.keyDown(window, { key: 'Delete' })
+    const canceledDialog = await screen.findByRole('dialog', { name: 'Excluir relacionamento' })
+    fireEvent.click(within(canceledDialog).getByRole('button', { name: 'Cancelar' }))
+    expect(modelPuts).toHaveLength(0)
+
+    fireEvent.keyDown(window, { key: 'Delete' })
     const dialog = await screen.findByRole('dialog', { name: 'Excluir relacionamento' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Excluir' }))
 
@@ -715,6 +880,7 @@ describe('DiagramCanvas editing', () => {
 
     await screen.findByTestId('diagram-node-cliente')
     const footer = screen.getByTestId('diagram-relationships-pedido')
+    fireEvent.click(screen.getByTestId('diagram-foreign-toggle-pedido'))
     fireEvent.click(within(footer).getByRole('button', { name: /Excluir relacionamento/ }))
     const dialog = await screen.findByRole('dialog', { name: 'Excluir relacionamento' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Excluir' }))
@@ -1000,24 +1166,22 @@ describe('DiagramCanvas zones', () => {
     expect(zones.find((zone) => zone.name === 'Principal')?.tabOrder).toBe(1)
   })
 
-  test('deriva Chaves entre modelos para relacionamento entre zonas nas duas pontas', async () => {
+  test('mostra relacionamentos entre zonas em Chaves estrangeiras nas duas pontas', async () => {
     stubRect()
     stubEditing(twoZoneLayout())
     renderCanvas()
 
     await screen.findByTestId('diagram-node-cliente')
     await screen.findByTestId('diagram-zone-tab-Geografia')
-    await waitFor(() =>
-      expect(screen.getByTestId('diagram-cross-zone-cliente').textContent).toContain('Chaves entre modelos'),
-    )
-    expect(screen.queryByTestId('diagram-foreign-keys-cliente')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('diagram-foreign-keys-cliente').textContent).toContain('Chaves estrangeiras'))
+    fireEvent.click(screen.getByTestId('diagram-foreign-toggle-cliente'))
+    expect(screen.getByTestId('diagram-foreign-keys-cliente').textContent).toContain('pedido')
 
     fireEvent.click(screen.getByTestId('diagram-zone-tab-Geografia'))
     await screen.findByTestId('diagram-node-pedido')
-    await waitFor(() =>
-      expect(screen.getByTestId('diagram-cross-zone-pedido').textContent).toContain('Chaves entre modelos'),
-    )
-    expect(screen.queryByTestId('diagram-foreign-keys-pedido')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('diagram-foreign-keys-pedido').textContent).toContain('Chaves estrangeiras'))
+    fireEvent.click(screen.getByTestId('diagram-foreign-toggle-pedido'))
+    expect(screen.getByTestId('diagram-foreign-keys-pedido').textContent).toContain('cliente')
   })
 
   test('relacionamento com as duas tabelas na mesma zona fica em Chaves estrangeiras', async () => {
@@ -1108,7 +1272,7 @@ describe('DiagramCanvas zones', () => {
     expect(await screen.findByTestId('diagram-node-pedido')).toBeTruthy()
   })
 
-  test('segurar Ctrl ativa temporariamente o modo mover e soltar volta a arrastar cards', async () => {
+  test('Ctrl pressionado não bloqueia o arraste direto das tabelas nem cria modo de ferramenta', async () => {
     stubRect()
     stubLayout(emptyLayout())
     renderCanvas()
@@ -1119,20 +1283,11 @@ describe('DiagramCanvas zones', () => {
     expect(wrapper.className).toContain('draggable')
 
     fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft' })
-    await waitFor(() => expect(wrapper.className).not.toContain('draggable'))
-    expect(screen.getByTestId('diagram-canvas').getAttribute('data-pan-mode')).toBe('true')
-    expect(screen.getByTestId('diagram-tool-move').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByTestId('diagram-tool-select').getAttribute('aria-pressed')).toBe('false')
-
-    fireEvent.keyUp(window, { key: 'Control', code: 'ControlLeft' })
-    await waitFor(() => expect(wrapper.className).toContain('draggable'))
+    expect(wrapper.className).toContain('draggable')
     expect(screen.getByTestId('diagram-canvas').getAttribute('data-pan-mode')).toBeNull()
-    expect(screen.getByTestId('diagram-tool-select').getAttribute('aria-pressed')).toBe('true')
-
-    fireEvent.keyDown(window, { key: 'Control', code: 'ControlRight' })
-    await waitFor(() => expect(wrapper.className).not.toContain('draggable'))
-    fireEvent.keyUp(window, { key: 'Control', code: 'ControlRight' })
-    await waitFor(() => expect(wrapper.className).toContain('draggable'))
+    expect(screen.queryByTestId('diagram-tool-move')).toBeNull()
+    expect(screen.queryByTestId('diagram-tool-select')).toBeNull()
+    fireEvent.keyUp(window, { key: 'Control', code: 'ControlLeft' })
   })
 
   test('roda sem modificador rola o viewport sem alterar o zoom', async () => {
@@ -1217,7 +1372,7 @@ describe('DiagramCanvas zones', () => {
 })
 
 describe('DiagramCanvas zone assignment defaults', () => {
-  test('tabela nova nasce em Principal mesmo com outra aba ativa', async () => {
+  test('tabela nova nasce na zona ativa sem trocar de aba', async () => {
     stubRect()
     const stub = stubEditing(twoZoneLayout())
     renderCanvas()
@@ -1231,8 +1386,9 @@ describe('DiagramCanvas zone assignment defaults', () => {
     await waitFor(() => expect(stub.layoutPuts.length).toBeGreaterThan(0))
 
     const last = stub.layoutPuts[stub.layoutPuts.length - 1]
-    expect(zoneFor(last, 'nova_tabela')?.name).toBe('Principal')
+    expect(zoneFor(last, 'nova_tabela')?.name).toBe('Geografia')
     expect(zoneFor(last, 'pedido')?.name).toBe('Geografia')
+    expect(screen.getByTestId('diagram-zone-tab-Geografia').getAttribute('aria-selected')).toBe('true')
   })
 
   test('documento legado sem zones é lido como todas as tabelas em Principal e materializa na primeira escrita', async () => {
@@ -1269,7 +1425,7 @@ function viewportTransform(): string {
 }
 
 describe('DiagramCanvas toolbar', () => {
-  test('alterna Selecionar/Mover, faz pan sem selecionar e expõe labels acessíveis', async () => {
+  test('seleciona por clique, arrasta tabela ou fundo sem modos e expõe labels acessíveis', async () => {
     stubRect()
     stubLayout(emptyLayout())
     const onSelect = mock(() => undefined)
@@ -1286,10 +1442,11 @@ describe('DiagramCanvas toolbar', () => {
     )
 
     await screen.findByTestId('diagram-node-cliente')
-    expect(screen.getByTestId('diagram-tool-select').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByTestId('diagram-tool-move').getAttribute('aria-pressed')).toBe('false')
-    expect(screen.getByRole('button', { name: 'Selecionar' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Mover' })).toBeTruthy()
+    expect(screen.getByTestId('diagram-canvas').getAttribute('aria-label')).toBe('Área do diagrama')
+    expect(screen.getByTestId('diagram-canvas').getAttribute('role')).toBe('application')
+    expect(screen.getByTestId('diagram-toolbar').getAttribute('aria-label')).toBe('Ferramentas do diagrama')
+    expect(screen.queryByTestId('diagram-tool-select')).toBeNull()
+    expect(screen.queryByTestId('diagram-tool-move')).toBeNull()
     expect(screen.getByRole('button', { name: 'Aproximar' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Afastar' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Ajustar à tela' })).toBeTruthy()
@@ -1297,13 +1454,6 @@ describe('DiagramCanvas toolbar', () => {
     fireEvent.click(screen.getByLabelText('Selecionar tabela cliente'))
     expect(onSelect).toHaveBeenCalledWith({ type: 'table', table: 'cliente' })
     onSelect.mockClear()
-
-    fireEvent.click(screen.getByTestId('diagram-tool-move'))
-    expect(screen.getByTestId('diagram-tool-select').getAttribute('aria-pressed')).toBe('false')
-    expect(screen.getByTestId('diagram-tool-move').getAttribute('aria-pressed')).toBe('true')
-
-    fireEvent.click(screen.getByLabelText('Selecionar tabela cliente'))
-    expect(onSelect).not.toHaveBeenCalled()
 
     fireEvent.mouseDown(pane(), { clientX: 500, clientY: 400, button: 0 })
     fireEvent.mouseMove(document, { clientX: 560, clientY: 440 })
@@ -1329,7 +1479,7 @@ describe('DiagramCanvas toolbar', () => {
 
     fireEvent.click(screen.getByTestId('diagram-relationship-mode'))
     expect(screen.getByTestId('diagram-relationship-mode').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByText('Clique na tabela de origem.')).toBeTruthy()
+    expect(screen.getByText('Clique na tabela de destino.')).toBeTruthy()
 
     fireEvent.click(screen.getByTestId('diagram-add-table'))
     await waitFor(() => expect(stub.modelPuts).toHaveLength(1))
@@ -1446,9 +1596,13 @@ describe('DiagramCanvas emphasis', () => {
 
     await waitFor(() => expect(edgePath().getAttribute('class')).toContain('diagram-edge--outgoing'))
     const outgoing = edgePath()
+    expect(outgoing.getAttribute('d')).toMatch(/[HV]/)
+    expect(outgoing.getAttribute('d')).not.toMatch(/[CQST]/)
     expect(outgoing.getAttribute('class')).toContain('diagram-edge--animated')
     expect(outgoing.getAttribute('style')).toContain('--diagram-edge-out')
     expect(outgoing.getAttribute('style')).toContain('--diagram-edge-strong-width')
+    expect(document.querySelector('[data-testid^="diagram-edge-many-marker-"]')).toBeTruthy()
+    expect(document.querySelector('[data-testid^="diagram-edge-one-marker-"]')).toBeTruthy()
   })
 
   test('clicar no card destaca a seleção e as tabelas incidentes', async () => {
@@ -1490,5 +1644,7 @@ describe('DiagramCanvas emphasis', () => {
     const path = edgePath()
     expect(path.getAttribute('class')).not.toContain('diagram-edge--animated')
     expect(path.getAttribute('class')).toContain('diagram-edge--outgoing')
+    expect(document.querySelector('[data-testid^="diagram-edge-many-marker-"]')).toBeTruthy()
+    expect(document.querySelector('[data-testid^="diagram-edge-one-marker-"]')).toBeTruthy()
   })
 })

@@ -11,8 +11,18 @@ through the existing audited model save with clear save status.
 ### Requirement: Create and delete tables from the canvas
 
 The canvas MUST let a `MEMBER` create a table from the context menu (placed at
-the cursor position) or the toolbar, and delete a table with confirmation; the
-model and the semantic tree MUST reflect the change after the save completes.
+the cursor position) or the toolbar in the visible canvas area. A table created
+from the toolbar MUST be added to the currently active zone without switching
+zones. The canvas MUST let a `MEMBER` delete a table with confirmation; the model
+and semantic tree MUST reflect the change after the save completes. Creation
+MUST NOT leave the canvas in a state that blocks deselection, tool changes,
+zoom, table movement, or editing the new table.
+
+#### Scenario: Toolbar creates in the active zone
+
+- **WHEN** a `MEMBER` creates a table from the toolbar while a non-Principal zone is active
+- **THEN** the new table appears in that zone at a visible position
+- **AND** the active zone remains unchanged
 
 #### Scenario: Context menu creates a table at the cursor
 
@@ -25,6 +35,27 @@ model and the semantic tree MUST reflect the change after the save completes.
 - **WHEN** a `MEMBER` chooses to delete a table from the context menu and confirms
 - **THEN** the table and its columns and relationships are removed from the model
 - **AND** undo restores the table with its columns and relationships
+
+#### Scenario: Continue working after table creation
+
+- **WHEN** a `MEMBER` creates a table and selects it
+- **THEN** the user can clear the selection, change canvas tools, zoom, move the card, and edit the table
+
+### Requirement: Delete the selected relationship from the canvas
+
+A `MEMBER` MUST be able to delete a selected relationship edge with `Delete`.
+Deletion MUST use the existing confirmation and audited model-editing flow.
+
+#### Scenario: Delete asks for confirmation
+
+- **WHEN** a `MEMBER` selects a relationship edge and presses `Delete`
+- **THEN** the relationship deletion confirmation is shown
+- **AND** canceling leaves the model unchanged
+
+#### Scenario: Confirming removes the relationship
+
+- **WHEN** a `MEMBER` confirms deletion of the selected relationship
+- **THEN** the relationship and its edge are removed after the model save
 
 ### Requirement: Create and delete columns from a card
 
@@ -44,17 +75,26 @@ table MUST be rejected with an inline validation message and no save issued.
 
 ### Requirement: Relationship creation with automatic FK column
 
-Creating a relationship by dragging between cards or via the `1:n` mode MUST
-offer a pre-checked option to create the foreign-key column named after the
-target table (`<target>_id`, editable). Confirming MUST send the new column and
-the new relationship in a single model save; when the column already exists it
-MUST be reused instead.
+Creating a relationship by dragging between cards, via the `1:n` mode, or by
+activating the connection tool and selecting the destination table followed by
+the origin table MUST offer a pre-checked option to create the foreign-key
+column named after the target table (`<target>_id`, editable). Confirming MUST
+send the new column and the new relationship in a single model save; when the
+column already exists it MUST be reused instead.
 
 #### Scenario: Connecting two tables creates the FK column
 
 - **WHEN** a `MEMBER` connects `cidade` to `estado` with the auto-create option on
 - **THEN** a single save adds column `estado_id` to `cidade` and the relationship
 - **AND** the card shows the column with the FK mark and the edge appears
+
+#### Scenario: Click-connect selects destination then origin
+
+- **WHEN** a `MEMBER` activates the connection tool, selects `estado` as the
+  destination and then `cidade` as the origin
+- **THEN** the existing relationship confirmation offers to create `estado_id`
+- **AND** confirming creates the same `cidade` → `estado` relationship as the
+  `1:n` flow
 
 #### Scenario: Existing column is reused
 

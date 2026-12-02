@@ -100,6 +100,41 @@ describe('diagram layout', () => {
     expect(pedido?.height).toBeGreaterThan(0)
   })
 
+  test('mantém os handles de tabelas com muitas colunas dentro dos limites do card redimensionado', () => {
+    const database = sampleDatabase()
+    const pedido = tableByName(database, 'pedido')
+    pedido.columns = [
+      ...pedido.columns.filter((column) => column.name !== 'cliente_id'),
+      ...Array.from({ length: 120 }, (_, index) => ({
+        ...pedido.columns[0],
+        name: `campo_${index}`,
+      })),
+      pedido.columns.find((column) => column.name === 'cliente_id')!,
+    ]
+    const nodes = createDiagramNodes({
+      database,
+      positions: { cliente: { x: 0, y: 0 }, pedido: { x: 400, y: 0, width: 460, height: 520 } },
+      selection: { type: 'database' },
+      matches: new Set(),
+      query: '',
+      draggable: true,
+      onSelect: () => undefined,
+    })
+    const node = nodes.find((candidate) => candidate.id === 'pedido')
+
+    expect(node).toBeDefined()
+    for (const handle of node?.handles ?? []) {
+      expect(handle.x).toBeGreaterThanOrEqual(0)
+      expect(handle.x! + handle.width!).toBeLessThanOrEqual(node!.width!)
+      expect(handle.y).toBeGreaterThanOrEqual(0)
+      expect(handle.y! + handle.height!).toBeLessThanOrEqual(node!.height!)
+    }
+    expect(node?.handles?.find((handle) => handle.id === 'col:cliente_id' && handle.type === 'source')?.y).toBeLessThan(
+      520,
+    )
+    expect(node?.handles?.filter((handle) => handle.id?.startsWith('anchor:'))).toHaveLength(24)
+  })
+
   test('cria uma aresta crow foot por relacionamento existente', () => {
     const database = sampleDatabase()
     const edges = createDiagramEdges(database)
@@ -113,6 +148,85 @@ describe('diagram layout', () => {
       type: 'crowsfoot',
     })
     expect(edges[0].data?.constraintName).toBe('fk_pedido_cliente')
+  })
+
+  test('gera auto-aresta com handles FK e PK da mesma tabela e rank pela ordem da FK', () => {
+    const database = sampleDatabase()
+    const pedido = tableByName(database, 'pedido')
+    pedido.columns.push({ ...pedido.columns[0], name: 'gestor_id', primary_key: false, foreign_key: true })
+    pedido.relationships.parents.push({
+      table: 'pedido',
+      local_columns: ['gestor_id'],
+      referenced_columns: ['id'],
+      constraint_name: 'fk_pedido_gestor',
+      description: '',
+      reviewed: false,
+    })
+    const edge = createDiagramEdges(database, {
+      nodeRects: {
+        pedido: { x: 100, y: 100, width: 220, height: 180 },
+        cliente: { x: 500, y: 100, width: 220, height: 180 },
+      },
+    }).find((candidate) => candidate.data?.selfLoop)
+
+    expect(edge).toMatchObject({
+      source: 'pedido',
+      target: 'pedido',
+      sourceHandle: 'col:gestor_id',
+      targetHandle: 'self-target:col:id',
+      data: { selfLoop: true, selfLoopRank: 0, selfLoopCount: 1 },
+    })
+  })
+
+  test('escolhe handles visuais conforme a geometria sem alterar a identidade FK', () => {
+    const database = sampleDatabase()
+    const nodeRects = {
+        pedido: { x: 0, y: 0, width: 200, height: 120 },
+        cliente: { x: 360, y: 0, width: 200, height: 120 },
+      }
+    const edges = createDiagramEdges(database, { nodeRects })
+
+    expect(edges[0]).toMatchObject({
+      source: 'pedido',
+      target: 'cliente',
+      sourceHandle: 'anchor:right:1',
+      targetHandle: 'anchor:left:1',
+    })
+    expect(edges[0].data?.localColumns).toEqual(['cliente_id'])
+    expect(edges[0].data?.constraintName).toBe('fk_pedido_cliente')
+
+    const movedEdges = createDiagramEdges(database, {
+      nodeRects: {
+        pedido: { x: 360, y: 240, width: 200, height: 120 },
+        cliente: nodeRects.cliente,
+      },
+    })
+    expect(movedEdges[0].id).toBe(edges[0].id)
+    expect(movedEdges[0]).toMatchObject({
+      sourceHandle: 'anchor:top:1',
+      targetHandle: 'anchor:bottom:1',
+    })
+  })
+
+  test('associa ajustes apenas à chave da aresta presente no diagrama', () => {
+    const database = sampleDatabase()
+    const edge = createDiagramEdges(database)[0]
+    const bends = {
+      [edge.id]: { axis: 'x' as const, coordinate: 455 },
+      relacionamento_obsoleto: { axis: 'y' as const, coordinate: 999 },
+    }
+
+    const [current] = createDiagramEdges(database, {
+      edgeBends: bends,
+      selectedEdgeId: edge.id,
+    })
+    expect(current.data?.selected).toBe(true)
+    expect(current.data?.edgeBend).toEqual({ axis: 'x', coordinate: 455 })
+
+    const [withoutCurrentBend] = createDiagramEdges(database, {
+      edgeBends: { relacionamento_obsoleto: { axis: 'y', coordinate: 999 } },
+    })
+    expect(withoutCurrentBend.data?.edgeBend).toBeUndefined()
   })
 
   test('não cria aresta para relacionamento que aponta para tabela removida ou ausente', () => {
